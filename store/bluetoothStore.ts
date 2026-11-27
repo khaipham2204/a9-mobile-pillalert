@@ -1,7 +1,7 @@
 import { BLE_DATA_TYPE, BLE_EVENT_TYPE } from "@/constants/theme";
 import { navigate } from "@/utils/NavigationService";
 import { decode as atob, encode as btoa } from "base-64";
-import { PermissionsAndroid, Platform } from "react-native";
+import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { BleManager, Device, State, Subscription } from "react-native-ble-plx";
 import { create } from "zustand";
 
@@ -10,6 +10,31 @@ import { create } from "zustand";
 export const manager = new BleManager();
 const SCAN_TIMEOUT_MS = 10_000;
 const PREFERRED_MTU = 247;
+let reconnectTarget: Device | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let connectionEpoch = 0;
+let reconnectPaused = false;
+
+function cancelReconnect() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+}
+
+function scheduleReconnect() {
+  const state = useBluetoothStore.getState();
+  if (!reconnectTarget || reconnectPaused || reconnectTimer ||
+      reconnectAttempt >= 5 || !state.bluetoothEnabled ||
+      state.connectedDevice || state._connecting || AppState.currentState !== "active") return;
+  const target = reconnectTarget;
+  const delay = Math.min(1_000 * 2 ** reconnectAttempt++, 16_000);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (reconnectTarget?.id !== target.id || reconnectPaused) return;
+    const connected = await useBluetoothStore.getState().connectToDevice(target, { navigateOnSuccess: false });
+    if (!connected) scheduleReconnect();
+  }, delay);
+}
 
 // UUID phải khớp với firmware/ble_server.py
 export const BLE_SERVICE_UUID = "12345678-1234-1234-1234-1234567890ab";
@@ -88,11 +113,11 @@ type BluetoothState = {
 
 const requestPermissions = async (): Promise<boolean> => {
   if (Platform.OS === "android") {
-    const grants = await PermissionsAndroid.requestMultiple([
-      PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
-      PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-    ]);
+    const grants = await PermissionsAndroid.requestMultiple(
+      Number(Platform.Version) >= 31
+        ? [PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN, PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT]
+        : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION],
+    );
     return Object.values(grants).every(
       (v) => v === PermissionsAndroid.RESULTS.GRANTED,
     );
@@ -128,6 +153,8 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
       set({ bluetoothEnabled: powered });
 
       if (!powered) {
+        connectionEpoch++;
+        cancelReconnect();
         // Clean up monitor subscription if BT turns off mid-session
         get()._monitorSub?.remove();
         get()._disconnectSub?.remove();
@@ -142,13 +169,38 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
           _writeCharUUID: null,
           _notifyServiceUUID: null,
           _notifyCharUUID: null,
+          _connecting: false,
+          connectingId: null,
         });
+      } else {
+        reconnectAttempt = 0;
+        scheduleReconnect();
       }
     }, true); // `true` = emit current state immediately
 
+    const appStateSub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") { cancelReconnect(); return; }
+      reconnectAttempt = 0;
+      const current = get().connectedDevice;
+      const epoch = connectionEpoch;
+      if (!current) { scheduleReconnect(); return; }
+      void manager.isDeviceConnected(current.id).then((connected) => {
+        if (epoch !== connectionEpoch || connected || get().connectedDevice?.id !== current.id) return;
+        get()._monitorSub?.remove();
+        get()._disconnectSub?.remove();
+        set({ connectedDevice: null, _monitorSub: null, _disconnectSub: null,
+          _writeServiceUUID: null, _writeCharUUID: null, _notifyServiceUUID: null, _notifyCharUUID: null });
+        scheduleReconnect();
+      }).catch(() => {});
+    });
+
     // Return cleanup for app root useEffect
     return () => {
+      connectionEpoch++;
+      reconnectTarget = null;
+      cancelReconnect();
       stateSub.remove();
+      appStateSub.remove();
       get()._monitorSub?.remove();
       get()._disconnectSub?.remove();
     };
@@ -238,6 +290,9 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
 
     // Prevent concurrent connection attempts
     if (get()._connecting) return false;
+    reconnectTarget = device;
+    cancelReconnect();
+    let epoch = connectionEpoch;
     set({ _connecting: true, _expectDisconnect: false });
 
     try {
@@ -252,6 +307,7 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
       // Check if already connected — both store-level and BLE-level
       if (connectedDevice?.id === device.id) {
         const isConnected = await manager.isDeviceConnected(device.id);
+        if (epoch !== connectionEpoch) return false;
         if (isConnected) {
           set({
             connectingId: null,
@@ -261,6 +317,8 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
           return true;
         }
       }
+
+      epoch = ++connectionEpoch;
 
       if (scanning) await stopScan();
 
@@ -284,6 +342,7 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
       const connected = await manager.connectToDevice(device.id);
       const discovered =
         await connected.discoverAllServicesAndCharacteristics();
+      if (epoch !== connectionEpoch) return false;
 
       // Default MTU (23) truncates the board's OTA INFO reply (~200 bytes),
       // which made the firmware check / post-update confirm fail. Ask for a
@@ -309,10 +368,12 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
         uuid.toLowerCase() === BLE_OTA_CHAR_UUID;
 
       for (const svc of services) {
+        if (svc.uuid.toLowerCase() !== BLE_SERVICE_UUID) continue;
         const chars = await discovered.characteristicsForService(svc.uuid);
         for (const c of chars) {
           // OTA characteristic is handled by firmwareStore
           if (isOtaChar(c.uuid)) continue;
+          if (!isDataChar(c.uuid)) continue;
           if (
             (c.isWritableWithResponse || c.isWritableWithoutResponse) &&
             (!writeUUID || isDataChar(c.uuid))
@@ -327,6 +388,11 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
         }
         if (writeUUID && isDataChar(writeUUID)) break;
       }
+
+      if (!writeServiceUUID || !writeUUID || !notifyServiceUUID || !notifyUUID) {
+        throw new Error("This device does not expose the PillAlert data service. Reconnect to the correct box.");
+      }
+      if (epoch !== connectionEpoch) return false;
 
       set({
         connectedDevice: discovered,
@@ -354,7 +420,7 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
           notifyServiceUUID,
           notifyUUID,
           (err, characteristic) => {
-            if (err || !characteristic?.value) return;
+            if (epoch !== connectionEpoch || err || !characteristic?.value) return;
             const message: ReceivedMessage = {
               id: `${Date.now()}-${Math.random()}`,
               deviceId: device.id,
@@ -377,6 +443,7 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
 
       // Listen for unexpected disconnects
       const disconnectSub = manager.onDeviceDisconnected(device.id, () => {
+        if (epoch !== connectionEpoch) return;
         get()._monitorSub?.remove();
         const expected = get()._expectDisconnect;
         set({
@@ -394,14 +461,22 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
                 error: `Device "${deviceName(device) ?? device.id}" disconnected.`,
               }),
         });
+        if (!expected) scheduleReconnect();
       });
       set({ _disconnectSub: disconnectSub });
 
+      reconnectAttempt = 0;
       set({ connectingId: null });
       if (navigateOnSuccess) navigate("Tabs");
       return true;
     } catch (err: any) {
+      if (epoch !== connectionEpoch) return false;
+      get()._monitorSub?.remove();
+      get()._disconnectSub?.remove();
+      try { await manager.cancelDeviceConnection(device.id); } catch {}
       set({
+        connectedDevice: null, _monitorSub: null, _disconnectSub: null,
+        _writeServiceUUID: null, _writeCharUUID: null, _notifyServiceUUID: null, _notifyCharUUID: null,
         ...(navigateOnSuccess
           ? { error: err.message ?? "Connection failed" }
           : {}),
@@ -409,15 +484,27 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
       });
       return false;
     } finally {
-      set({ _connecting: false });
+      if (epoch === connectionEpoch) {
+        set({ _connecting: false });
+        if (!get().connectedDevice) scheduleReconnect();
+      }
     }
   },
 
   // ── expectDisconnect ─────────────────────────────────────────────────────
-  expectDisconnect: (expected = true) => set({ _expectDisconnect: expected }),
+  expectDisconnect: (expected = true) => {
+    reconnectPaused = expected;
+    if (expected) cancelReconnect();
+    set({ _expectDisconnect: expected });
+    if (!expected) scheduleReconnect();
+  },
 
   // ── disconnectDevice ─────────────────────────────────────────────────────
   disconnectDevice: async () => {
+    connectionEpoch++;
+    reconnectTarget = null;
+    reconnectPaused = false;
+    cancelReconnect();
     const { connectedDevice, _monitorSub, _disconnectSub } = get();
     _monitorSub?.remove();
     _disconnectSub?.remove();
@@ -431,6 +518,8 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => ({
 
     set({
       connectedDevice: null,
+      _connecting: false,
+      connectingId: null,
       _writeServiceUUID: null,
       _writeCharUUID: null,
       _notifyServiceUUID: null,
