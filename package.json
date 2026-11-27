@@ -3,6 +3,8 @@
   "main": "expo/AppEntry",
   "version": "1.0.0",
   "scripts": {
+    "test:reliability": "node --test tests/reliability.test.cjs",
+    "typecheck": "tsc --noEmit",
     "start": "node scripts/build-firmware.js && expo start",
     "firmware:bundle": "node scripts/build-firmware.js",
     "build:android": "node scripts/build-android.js",
@@ -10,7 +12,7 @@
     "android": "node scripts/build-firmware.js && expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "eslint ."
   },
   "dependencies": {
     "@expo/html-elements": "^0.12.5",

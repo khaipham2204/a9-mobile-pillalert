@@ -1,4 +1,5 @@
 import { BluetoothBanner } from "@/components/home/BluetoothBanner";
+import { PhoneRemindersCard } from "@/components/home/PhoneRemindersCard";
 import { BluetoothRequiredModal } from "@/components/home/BluetoothRequiredModal";
 import { DoseAlertModal } from "@/components/home/DoseAlertModal";
 import { DoseHistory } from "@/components/home/DoseHistory";
@@ -248,6 +249,7 @@ export default function HomeScreen() {
           />
           {/* Firmware update (OTA) — only when the board is outdated or mid-update */}
           <FirmwareUpdateCard />
+          <PhoneRemindersCard />
           {/* Drug Table */}
           <DrugTable
             data={data}

@@ -123,8 +123,9 @@ export const minutesOfDay = (d: Date = new Date()) =>
 
 /** "HH:mm" → minutes since midnight, or null when the stored value is junk. */
 export const timeToMinutes = (t: string): number | null => {
+  if (typeof t !== "string" || !/^\d{1,2}:\d{2}$/.test(t)) return null;
   const { h, m } = parseTime(t);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
   return h * 60 + m;
 };
 
@@ -175,6 +176,8 @@ export function speakDoseReminder(
 // ─── Notification helpers ─────────────────────────────────────────────────────
 
 export async function requestNotificationPermission() {
+  // Android 13 needs a channel before requesting notification permission.
+  await ensureDoseChannel();
   const { status } = await Notifications.requestPermissionsAsync();
   return status === "granted";
 }
@@ -183,11 +186,28 @@ export async function requestNotificationPermission() {
  * Request permission (if needed) and re-arm the daily OS notifications.
  * Safe to call on every app start — it cancels before scheduling.
  */
-export async function syncSlotNotifications(times: string[]) {
-  const granted = await requestNotificationPermission();
-  if (!granted) return false;
-  await scheduleSlotNotifications(times);
-  return true;
+let notificationSync: Promise<boolean> = Promise.resolve(true);
+
+export function syncSlotNotifications(times: string[]): Promise<boolean> {
+  const snapshot = [...times];
+  // Mount, edits and resume can overlap. Serialize native scheduling so an
+  // older request cannot delete/overwrite the latest reminder times.
+  notificationSync = notificationSync.catch(() => false).then(async () => {
+    try {
+      const granted = await requestNotificationPermission();
+      if (!granted) return false;
+      if (Platform.OS === "android" && Number(Platform.Version) >= 26) {
+        const channel = await Notifications.getNotificationChannelAsync(DOSE_NOTIFICATION_CHANNEL_ID);
+        if (!channel || channel.importance === Notifications.AndroidImportance.NONE) return false;
+      }
+      await scheduleSlotNotifications(snapshot);
+      return true;
+    } catch (err) {
+      console.warn("Phone reminders were not fully scheduled:", err);
+      return false;
+    }
+  });
+  return notificationSync;
 }
 
 async function ensureDoseChannel() {
@@ -241,8 +261,11 @@ export async function requestBatteryOptimizationExemption() {
 }
 
 export async function scheduleSlotNotifications(times: string[]) {
+  if (times.length !== TIME_FIELDS.length || times.some((t) => timeToMinutes(t) === null)) {
+    throw new Error("Enter a valid time for each reminder before saving.");
+  }
   await ensureDoseChannel();
-  await Notifications.cancelAllScheduledNotificationsAsync();
+  const existing = await Notifications.getAllScheduledNotificationsAsync();
 
   for (let i = 0; i < times.length; i++) {
     const minutes = timeToMinutes(times[i]);
@@ -250,6 +273,7 @@ export async function scheduleSlotNotifications(times: string[]) {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     await Notifications.scheduleNotificationAsync({
+      identifier: `pillalert-dose-${TIME_FIELDS[i]}`,
       content: {
         title: `${TIME_ICONS[i]} Time to take your medication!`,
         body: `${TIME_LABELS[i]} — ${times[i]}. Open the app to confirm.`,
@@ -265,5 +289,14 @@ export async function scheduleSlotNotifications(times: string[]) {
         channelId: DOSE_NOTIFICATION_CHANNEL_ID,
       },
     });
+  }
+  // Migrate only our old generated IDs, after replacements are registered.
+  // Never cancel unrelated notifications or clear all alarms before a write.
+  for (const request of existing) {
+    const slot = request.content.data?.slotKey;
+    if (TIME_FIELDS.includes(slot as (typeof TIME_FIELDS)[number]) &&
+        request.identifier !== `pillalert-dose-${slot}`) {
+      await Notifications.cancelScheduledNotificationAsync(request.identifier);
+    }
   }
 }
