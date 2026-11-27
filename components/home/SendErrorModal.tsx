@@ -36,7 +36,7 @@ export function SendErrorModal({
             <View className="items-center mb-4">
               <Text className="text-4xl mb-2">⚠️</Text>
               <Text className="text-slate-900 font-bold text-lg text-center">
-                Couldn't send to the board
+                Couldn&apos;t send to the board
               </Text>
               <Text className="text-slate-500 text-xs text-center mt-1">
                 {message} Your changes were not saved — retry, or undo them.

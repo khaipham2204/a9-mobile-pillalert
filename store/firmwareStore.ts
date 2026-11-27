@@ -142,7 +142,7 @@ class FatalError extends Error {}
 // ─── OTA channel ─────────────────────────────────────────────────────────────
 
 /** Request/response over the OTA characteristic (write + wait for notify). */
-class OtaChannel {
+export class OtaChannel {
   private sub: Subscription | null = null;
   private pending: {
     op: number;
@@ -192,22 +192,34 @@ class OtaChannel {
     // the notify is missed (e.g. notifications not enabled yet right after
     // subscribing) fall back to reading the reply from the characteristic.
     if (op === OP_INFO) {
+      let failure: unknown;
       try {
-        return await this.sendOnce(data, readFull, INFO_NOTIFY_TIMEOUT_MS);
+        const payload = await this.sendOnce(data, false, INFO_NOTIFY_TIMEOUT_MS);
+        // A complete notification needs no ATT long read. Some Pico stacks
+        // reject that read even though the INFO notification was valid.
+        if (readFull) JSON.parse(bytesToText(payload));
+        return payload;
       } catch (err) {
+        failure = err;
+      }
+      try {
         const c = await manager.readCharacteristicForDevice(
           this.deviceId,
           BLE_SERVICE_UUID,
           BLE_OTA_CHAR_UUID,
         );
         const bytes = c.value ? base64ToBytes(c.value) : null;
-        if (!bytes || bytes[0] !== OP_INFO || bytes[1] === JSON_ARRAY_START) {
-          throw err;
+        if (!bytes || bytes.length < 2 || bytes[0] !== OP_INFO || bytes[1] === JSON_ARRAY_START) {
+          throw failure;
         }
         if (bytes[1] !== STATUS_OK) {
           throw new Error(bytesToText(bytes.subarray(2)) || "Board rejected update");
         }
-        return bytes.subarray(2);
+        const payload = bytes.subarray(2);
+        if (readFull) JSON.parse(bytesToText(payload));
+        return payload;
+      } catch {
+        throw failure;
       }
     }
 
@@ -239,12 +251,22 @@ class OtaChannel {
       };
     });
 
-    await manager.writeCharacteristicWithResponseForDevice(
-      this.deviceId,
-      BLE_SERVICE_UUID,
-      BLE_OTA_CHAR_UUID,
-      bytesToBase64(data),
-    );
+    // A failed GATT write must also settle its waiter; otherwise the timer
+    // creates an unhandled rejection after the caller has already caught it.
+    void response.catch(() => {});
+
+    try {
+      await manager.writeCharacteristicWithResponseForDevice(
+        this.deviceId,
+        BLE_SERVICE_UUID,
+        BLE_OTA_CHAR_UUID,
+        bytesToBase64(data),
+      );
+    } catch (err) {
+      this.pending?.reject(err instanceof Error ? err : new Error("OTA write failed"));
+      this.pending = null;
+      throw err;
+    }
 
     let bytes = await response;
 
@@ -257,6 +279,9 @@ class OtaChannel {
       if (c.value) bytes = base64ToBytes(c.value);
     }
 
+    if (bytes.length < 2 || bytes[0] !== op) {
+      throw new Error("Invalid OTA response. Reconnect and check the board firmware.");
+    }
     if (bytes[1] !== STATUS_OK) {
       throw new Error(bytesToText(bytes.subarray(2)) || "Board rejected update");
     }
@@ -264,8 +289,36 @@ class OtaChannel {
   }
 
   async info(fileNames: string[]): Promise<BoardFirmwareInfo> {
-    const res = await this.send(jsonPacket(OP_INFO, fileNames), true);
-    return JSON.parse(bytesToText(res));
+    // Query one CRC at a time. A combined JSON response for every file can
+    // exceed MTU 247 and force an unsupported ATT long read on older boards.
+    const queries = fileNames.length ? fileNames.map((name) => [name]) : [[]];
+    let result: BoardFirmwareInfo | null = null;
+    const combinedCrcs: Record<string, number> = {};
+    for (const names of queries) {
+      const res = await this.send(jsonPacket(OP_INFO, names), true);
+      const value = JSON.parse(bytesToText(res));
+      if (!value || typeof value.version !== "string" ||
+          !["ok", "trial", "rolled_back"].includes(value.state) ||
+          !value.crcs || typeof value.crcs !== "object" || Array.isArray(value.crcs)) {
+        throw new Error("Invalid board firmware information. Reconnect before updating.");
+      }
+      if (result && (value.version !== result.version || value.state !== result.state)) {
+        throw new Error("Board firmware changed during the check. Check again before updating.");
+      }
+      const crcs: Record<string, number> = {};
+      for (const name of names) {
+        const crc = value.crcs[name];
+        if (crc !== undefined) {
+          if (!Number.isInteger(crc) || crc < 0 || crc > 0xffffffff) {
+            throw new Error("Invalid firmware CRC received from the board.");
+          }
+          crcs[name] = crc;
+        }
+      }
+      Object.assign(combinedCrcs, crcs);
+      result = { ...value, crcs: combinedCrcs };
+    }
+    return result!;
   }
 }
 
@@ -380,6 +433,7 @@ export const useFirmwareStore = create<FirmwareState>((set, get) => ({
   checking: false,
 
   checkForUpdate: () => {
+    if (checkInFlight) return checkInFlight;
     const run = async () => {
       // startUpdate reconnects on its own — don't interfere mid-update
       if (BUSY_STATUSES.includes(get().status)) return;
@@ -475,7 +529,7 @@ export const useFirmwareStore = create<FirmwareState>((set, get) => ({
     try {
       const mtu = await negotiateMtu(device);
       const chunkSize = Math.max(
-        16,
+        1,
         Math.min(mtu, PREFERRED_MTU) - ATT_HEADER_SIZE - DATA_HEADER_SIZE,
       );
 
@@ -545,6 +599,9 @@ export const useFirmwareStore = create<FirmwareState>((set, get) => ({
             res.byteOffset,
             res.byteLength,
           ).getUint32(0, true);
+          if (next !== offset + chunk.length || next > content.length) {
+            throw new Error("Invalid OTA offset acknowledgement. Reconnect before retrying.");
+          }
           sentBytes += next - offset;
           offset = next;
           set({ progress: sentBytes / totalBytes });
