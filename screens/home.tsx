@@ -12,10 +12,10 @@ import { TimePickerModal } from "@/components/home/TimePickerModal";
 import { TodayHeader } from "@/components/home/TodayHeader";
 import { TodayOverview } from "@/components/home/TodayOverview";
 import { summarizeDay, useNow } from "@/components/home/today";
+import { addReminderListener } from "@/modules/pillalert-alarms";
 import {
   requestBatteryOptimizationExemption,
   setupNotificationHandler,
-  syncSlotNotifications,
 } from "@/components/home/helpers";
 import {
   DOSE_CATCH_UP_MINUTES,
@@ -24,7 +24,7 @@ import {
 import { Text } from "@/components/ui/text";
 import { useBluetoothStore } from "@/store/bluetoothStore";
 import { useFirmwareStore } from "@/store/firmwareStore";
-import { useHomeStore } from "@/store/homeStore";
+import { syncRemindersFromStore, useHomeStore } from "@/store/homeStore";
 import type { RootStackParamList, TabParamList } from "@/types/navigation";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -137,7 +137,16 @@ export default function HomeScreen() {
     if (slotIndex !== undefined) openDoseAlert(slotIndex);
   }, [lastResponse, openDoseAlert]);
 
-  // 2. Fired while the app is in the foreground — the OS timer is reliable even
+  // 2a. Android: reminders are alarm-clock alarms posted by the native
+  //     module, which pings us when one fires while the app is alive.
+  useEffect(() => {
+    const sub = addReminderListener(({ slotIndex }) => {
+      if (slotIndex >= 0) openDoseAlert(slotIndex);
+    });
+    return () => sub.remove();
+  }, [openDoseAlert]);
+
+  // 2b. Fired while the app is in the foreground — the OS timer is reliable even
   //    when the JS interval below has been throttled.
   useEffect(() => {
     const sub = Notifications.addNotificationReceivedListener(
@@ -156,7 +165,7 @@ export default function HomeScreen() {
   // user who never edited a time would otherwise have no notifications at all.
 
   useEffect(() => {
-    syncSlotNotifications(useHomeStore.getState().times).then((granted) => {
+    syncRemindersFromStore().then((granted) => {
       if (granted) requestBatteryOptimizationExemption();
     });
   }, []);
