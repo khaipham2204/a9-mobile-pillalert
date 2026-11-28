@@ -8,4 +8,5 @@ export type RootStackParamList = {
 
 export type TabParamList = {
   Home: { photoPath: string; timeSlot: string } | undefined;
+  Settings: undefined;
 };

@@ -1,15 +1,17 @@
-import { BluetoothBanner } from "@/components/home/BluetoothBanner";
-import { PhoneRemindersCard } from "@/components/home/PhoneRemindersCard";
 import { BluetoothRequiredModal } from "@/components/home/BluetoothRequiredModal";
 import { DoseAlertModal } from "@/components/home/DoseAlertModal";
 import { DoseHistory } from "@/components/home/DoseHistory";
 import { DrugNoteModal } from "@/components/home/DrugNoteModal";
 import { DrugTable } from "@/components/home/DrugTable";
 import { FirmwareUpdateCard } from "@/components/firmware-update-card";
+import { StatusBarBackdrop } from "@/components/StatusBarBackdrop";
 import { SendErrorModal } from "@/components/home/SendErrorModal";
 import { SendSuccessModal } from "@/components/home/SendSuccessModal";
 import { LabelPickerModal } from "@/components/home/LabelPickerModal";
 import { TimePickerModal } from "@/components/home/TimePickerModal";
+import { TodayHeader } from "@/components/home/TodayHeader";
+import { TodayOverview } from "@/components/home/TodayOverview";
+import { summarizeDay, useNow } from "@/components/home/today";
 import {
   requestBatteryOptimizationExemption,
   setupNotificationHandler,
@@ -19,18 +21,21 @@ import {
   DOSE_CATCH_UP_MINUTES,
   DOSE_CHECK_INTERVAL_MS,
 } from "@/components/home/types";
-import { Button, ButtonSpinner, ButtonText } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { useBluetoothStore } from "@/store/bluetoothStore";
 import { useFirmwareStore } from "@/store/firmwareStore";
 import { useHomeStore } from "@/store/homeStore";
 import type { RootStackParamList, TabParamList } from "@/types/navigation";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import type { RouteProp } from "@react-navigation/native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Notifications from "expo-notifications";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  ActivityIndicator,
   AppState,
   Modal,
   Pressable,
@@ -46,8 +51,17 @@ setupNotificationHandler();
 export default function HomeScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const tabNavigation =
+    useNavigation<BottomTabNavigationProp<TabParamList>>();
   const route = useRoute<RouteProp<TabParamList, "Home">>();
-  const { connectedDevice, disconnectDevice } = useBluetoothStore();
+  const connectedDevice = useBluetoothStore((s) => s.connectedDevice);
+  const connecting = useBluetoothStore((s) => s._connecting);
+  const slotState = useHomeStore((s) => s._slotState);
+  const now = useNow();
+  // "Set up plan" scrolls the table into view; otherwise nothing on screen changes
+  const scrollRef = useRef<ScrollView>(null);
+  const insets = useSafeAreaInsets();
+  const planY = useRef(0);
 
   const {
     data,
@@ -93,8 +107,13 @@ export default function HomeScreen() {
     checkDoseAlerts,
     checkInitialDoseAlert,
     history,
-    clearHistory,
   } = useHomeStore();
+
+  // Today's three doses; recomputed as the clock moves or a dose is answered
+  const day = useMemo(
+    () => summarizeDay(times, savedData, slotState, now),
+    [times, savedData, slotState, now],
+  );
 
   // ── Notification → modal ──────────────────────────────────────────────────
   // Two paths, because a notification can reach us in two different ways.
@@ -216,10 +235,10 @@ export default function HomeScreen() {
   const firmwareBusy = firmwareUpdating || firmwareCheckingBoard;
   const editLocked = firmwareBusy || firmwareNeedsUpdate;
   const editLockedLabel = firmwareUpdating
-    ? "Updating firmware…"
+    ? "Updating the pillbox…"
     : firmwareCheckingBoard
-      ? "Checking firmware…"
-      : "Update firmware to edit";
+      ? "Checking the pillbox…"
+      : "Update the pillbox to edit";
 
   // Ask the board which firmware it runs whenever a device (re)connects
   const connectedDeviceId = connectedDevice?.id;
@@ -230,27 +249,54 @@ export default function HomeScreen() {
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
-    <View className="flex-1 bg-blue-50">
-      <ScrollView className="flex-1">
-        <View className="px-5 pt-14 pb-8">
-          <View className="mb-5">
-            <Text className="text-3xl font-bold text-slate-900">
-              Your medication plan
-            </Text>
-            <Text className="mt-1 text-sm text-slate-500">
-              A simple view of what is coming up today.
-            </Text>
-          </View>
-          {/* Bluetooth Banner */}
-          <BluetoothBanner
-            connectedDevice={connectedDevice}
-            onConnect={() => navigation.navigate("BleDevices")}
-            onDisconnect={() => disconnectDevice()}
+    <View className="flex-1 bg-paper">
+      <ScrollView ref={scrollRef} className="flex-1">
+        <View className="px-5 pt-14 pb-10">
+          <TodayHeader
+            now={now}
+            connectedName={
+              connectedDevice
+                ? (connectedDevice.localName ?? connectedDevice.name ?? "PillAlert")
+                : null
+            }
+            connecting={connecting}
+            onPressStatus={() =>
+              connectedDevice
+                ? tabNavigation.navigate("Settings")
+                : navigation.navigate("BleDevices")
+            }
           />
           {/* Firmware update (OTA) — only when the board is outdated or mid-update */}
           <FirmwareUpdateCard />
-          <PhoneRemindersCard />
-          {/* Drug Table */}
+          <TodayOverview
+            day={day}
+            now={now}
+            onOpenDose={openDoseAlert}
+            onEditPlan={() => {
+              if (editLocked) return;
+              setEditing(true);
+              scrollRef.current?.scrollTo({ y: Math.max(0, planY.current - insets.top - 12), animated: true });
+            }}
+          />
+
+          {/* Plan */}
+          <View
+            className="flex-row items-end justify-between mb-2"
+            onLayout={(e) => (planY.current = e.nativeEvent.layout.y)}
+          >
+            <Text className="font-strong text-[21px] text-ink">Pillbox plan</Text>
+            {editing && (
+              <Text className="text-[13px] text-pine-deep font-strong">
+                Editing
+              </Text>
+            )}
+          </View>
+          {editing && (
+            <Text className="text-[15px] text-ink-soft mb-3 leading-[22px]">
+              Tap a number to change the tablets, or a time to move the
+              reminder. Save to send the plan to the pillbox.
+            </Text>
+          )}
           <DrugTable
             data={data}
             notes={notes}
@@ -262,41 +308,56 @@ export default function HomeScreen() {
             onHeaderPress={handleHeaderPress}
             onLabelPress={openLabelPicker}
           />
-          {/* Action Buttons */}
-          <View className="mt-5 flex-row gap-3">
-            {!editing ? (
-              <Button
-                size="lg"
-                onPress={() => setEditing(true)}
-                isDisabled={editLocked}
-                className="flex-1 h-14 rounded-2xl bg-blue-600 shadow-sm data-[active=true]:bg-blue-500 data-[active=true]:text-white data-[disabled=true]:opacity-60"
+          {/* Edit / save — the pressed colour lives on an inner View (see firmware card) */}
+          <Pressable
+            onPress={editing ? handleSave : () => setEditing(true)}
+            disabled={editLocked || (editing && saving)}
+            accessibilityRole="button"
+            className="mt-4"
+          >
+            {({ pressed }) => (
+              <View
+                className={`h-14 rounded-2xl flex-row items-center justify-center ${
+                  editing
+                    ? pressed ? "bg-pine-deep" : "bg-pine"
+                    : pressed ? "bg-pine-wash" : "bg-white"
+                } ${editing ? "" : "border-2 border-pine"}`}
+                style={editLocked || (editing && saving) ? { opacity: 0.55 } : undefined}
               >
-                {firmwareBusy && <ButtonSpinner color="#fff" />}
-                <ButtonText className="font-bold text-white text-base  tracking-wide data-[active=true]:text-white">
-                  {editLocked ? editLockedLabel : "✎ Edit plan"}
-                </ButtonText>
-              </Button>
-            ) : (
-              <Button
-                size="lg"
-                onPress={handleSave}
-                isDisabled={saving || editLocked}
-                className={`flex-1 rounded-2xl bg-amber-300 h-14 shadow-sm active:bg-blue-500 text-black  data-[active=true]:bg-amber-200 data-[active=true]:text-white data-[disabled=true]:opacity-70`}
-              >
-                {saving && <ButtonSpinner color="#000" />}
-                <ButtonText className="font-bold text-black text-base tracking-wide data-[active=true]:text-white">
+                {(firmwareBusy || saving) && (
+                  <ActivityIndicator
+                    color={editing ? "#FFFFFF" : "#1F5C4E"}
+                    size="small"
+                    style={{ marginRight: 8 }}
+                  />
+                )}
+                {!firmwareBusy && !saving && !editLocked && (
+                  <MaterialIcons
+                    name={editing ? "send" : "edit"}
+                    size={20}
+                    color={editing ? "#FFFFFF" : "#1F5C4E"}
+                    style={{ marginRight: 8 }}
+                  />
+                )}
+                <Text
+                  className={`font-strong text-[17px] ${editing ? "text-white" : "text-pine"}`}
+                >
                   {saving
-                    ? "Sending to board…"
+                    ? "Sending to the pillbox…"
                     : editLocked
                       ? editLockedLabel
-                      : "✓ Save changes"}
-                </ButtonText>
-              </Button>
+                      : editing
+                        ? "Save and send to pillbox"
+                        : "Edit plan"}
+                </Text>
+              </View>
             )}
-          </View>
-          <DoseHistory history={history} onClear={clearHistory} />
+          </Pressable>
+          <DoseHistory history={history} />
         </View>
       </ScrollView>
+
+      <StatusBarBackdrop />
 
       {/* Image Preview Modal */}
       <Modal

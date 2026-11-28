@@ -5,6 +5,7 @@ module.exports = {
     "./screens/**/*.{html,js,jsx,ts,tsx,mdx}",
     "./components/**/*.{html,js,jsx,ts,tsx,mdx}",
     "./utils/**/*.{html,js,jsx,ts,tsx,mdx}",
+    "./constants/**/*.{js,jsx,ts,tsx}",
     "./*.{html,js,jsx,ts,tsx,mdx}",
     "./src/**/*.{html,js,jsx,ts,tsx,mdx}",
   ],
@@ -19,6 +20,15 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        // PillAlert palette — one colour per dose time, like the lids of a pill organiser
+        paper: "#F6F8F7",
+        ink: { DEFAULT: "#1B2A33", soft: "#4E5F69", faint: "#8A989F" },
+        line: "#DCE3E0",
+        pine: { DEFAULT: "#1F5C4E", deep: "#174A3F", wash: "#E3EFEA" },
+        dawn: { DEFAULT: "#C9821F", wash: "#FBEFD9", ink: "#6B4208" },
+        noon: { DEFAULT: "#2F7FB8", wash: "#E1EEF8", ink: "#13466B" },
+        dusk: { DEFAULT: "#5A4C9C", wash: "#EAE7F5", ink: "#2F2560" },
+        alert: { DEFAULT: "#B4372E", wash: "#F8E3E1" },
         primary: {
           50: "#e5e5e5",
           100: "#d4d4d4",
@@ -171,7 +181,10 @@ module.exports = {
       },
       fontFamily: {
         heading: undefined,
-        body: undefined,
+        // Atkinson Hyperlegible (Braille Institute) — built for low-vision readers.
+        // Android cannot pick a weight inside one family, so bold is its own family.
+        body: ["AtkinsonHyperlegible_400Regular"],
+        strong: ["AtkinsonHyperlegible_700Bold"],
         mono: undefined,
         jakarta: ["var(--font-plus-jakarta-sans)"],
         roboto: ["var(--font-roboto)"],

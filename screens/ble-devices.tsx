@@ -1,6 +1,7 @@
 import { FirmwareUpdateCard } from "@/components/firmware-update-card";
 import { Text } from "@/components/ui/text";
 import { useBluetoothStore } from "@/store/bluetoothStore";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useEffect, useRef } from "react";
 import {
   ActivityIndicator,
@@ -32,7 +33,7 @@ export default function BleDevicesScreen() {
   useEffect(() => {
     if (error && error !== prevError.current) {
       prevError.current = error;
-      Alert.alert("Bluetooth Error", error, [
+      Alert.alert("Bluetooth problem", error, [
         { text: "OK", onPress: clearError },
       ]);
     } else if (!error) {
@@ -43,101 +44,99 @@ export default function BleDevicesScreen() {
   const renderDevice = ({ item }: { item: Device }) => {
     const isConnected = connectedDevice?.id === item.id;
     const isConnecting = connectingId === item.id;
+    const name = item.localName ?? item.name ?? "Unnamed device";
+    const isPillbox = /pillalert/i.test(name);
 
     return (
       <Pressable
         onPress={() => connectToDevice(item)}
         disabled={!!connectingId}
-        className="flex-row items-center bg-white rounded-2xl px-4 py-4 mb-3 border border-blue-100 shadow-sm"
+        accessibilityRole="button"
+        accessibilityLabel={`${name}${isConnected ? ", connected" : ", connect"}`}
+        className={`flex-row items-center bg-white rounded-2xl px-4 py-4 mb-3 border-2 ${isConnected ? "border-pine" : "border-line"}`}
         style={connectingId && !isConnecting ? { opacity: 0.5 } : undefined}
       >
-        <View className="bg-blue-100 rounded-xl w-10 h-10 items-center justify-center mr-3 border border-blue-200">
-          <Text className="text-blue-700 text-lg">📡</Text>
+        <View
+          className={`${isPillbox ? "bg-pine-wash" : "bg-paper"} rounded-xl w-11 h-11 items-center justify-center mr-3`}
+        >
+          <MaterialIcons
+            name={isPillbox ? "medication" : "bluetooth"}
+            size={24}
+            color={isPillbox ? "#1F5C4E" : "#8A989F"}
+          />
         </View>
         <View className="flex-1">
-          <Text className="text-slate-900 text-base font-bold">
-            {item.localName ?? item.name ?? "Unknown"}
-          </Text>
-          <Text className="text-slate-500 text-xs mt-0.5">{item.id}</Text>
+          <Text className="text-ink text-[17px] font-strong">{name}</Text>
+          <Text className="text-ink-faint text-[13px] mt-0.5">{item.id}</Text>
         </View>
         {isConnecting ? (
-          <View className="flex-row items-center bg-amber-100 rounded-lg px-3 py-1.5 border border-amber-200">
-            <ActivityIndicator
-              color="#b45309"
-              size="small"
-              className="mr-1.5"
-            />
-            <Text className="text-amber-700 text-xs font-bold uppercase tracking-wider">
+          <View className="flex-row items-center">
+            <ActivityIndicator color="#1F5C4E" size="small" />
+            <Text className="text-pine-deep text-[15px] font-strong ml-2">
               Connecting…
             </Text>
           </View>
         ) : isConnected ? (
-          <View className="bg-blue-600 rounded-lg px-3 py-1.5">
-            <Text className="text-white text-xs font-bold uppercase tracking-wider">
+          <View className="flex-row items-center">
+            <MaterialIcons name="check-circle" size={20} color="#1F5C4E" />
+            <Text className="text-pine-deep text-[15px] font-strong ml-1">
               Connected
             </Text>
           </View>
         ) : (
-          <View className="bg-slate-100 rounded-lg px-3 py-1.5 border border-slate-200">
-            <Text className="text-slate-500 text-xs font-bold uppercase tracking-wider">
-              Tap to connect
-            </Text>
-          </View>
+          <Text className="text-pine text-[15px] font-strong">Connect</Text>
         )}
       </Pressable>
     );
   };
 
   return (
-    <View className="flex-1 bg-blue-50/40 px-4 pt-6">
+    <View className="flex-1 bg-paper px-5 pt-2">
       {/* Bluetooth OFF banner */}
       {bluetoothEnabled === false && (
         <Pressable
           onPress={requestEnableBluetooth}
-          className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 mb-4 flex-row items-center shadow-sm"
+          className="bg-alert-wash rounded-2xl px-4 py-3.5 mb-4 flex-row items-center"
         >
-          <Text className="text-amber-800 text-sm font-bold flex-1">
-            🔴 Bluetooth is OFF — tap to enable
+          <MaterialIcons name="bluetooth-disabled" size={22} color="#B4372E" />
+          <Text className="text-alert text-[15px] font-strong flex-1 ml-2">
+            Bluetooth is off. Tap to turn it on.
           </Text>
         </Pressable>
       )}
 
-      {/* Connected device banner */}
-      {connectedDevice && (
-        <View className="bg-white border border-blue-100 rounded-2xl px-4 py-3 mb-4 shadow-sm">
-          <Text className="text-blue-800 text-sm font-bold">
-            ✅ Connected to{" "}
-            {connectedDevice.localName ??
-              connectedDevice.name ??
-              connectedDevice.id}
-          </Text>
-        </View>
-      )}
+      <Text className="text-ink-soft text-[15px] leading-[22px] mb-4">
+        Switch the pillbox on and keep it next to the phone. It shows up
+        below as PillAlert.
+      </Text>
 
       {/* Firmware update (OTA) */}
       <FirmwareUpdateCard />
 
-      {/* Scan Button */}
-      <Pressable
-        onPress={scanning ? stopScan : startScan}
-        className={`${scanning ? "bg-rose-500 active:bg-rose-600" : "bg-blue-600 active:bg-blue-700"} rounded-2xl py-4 mb-6 items-center flex-row justify-center shadow-sm`}
-      >
-        {scanning && (
-          <ActivityIndicator color="#fff" size="small" className="mr-2" />
+      {/* Scan Button — pressed colour on an inner View (see firmware card) */}
+      <Pressable onPress={scanning ? stopScan : startScan} className="mb-6">
+        {({ pressed }) => (
+          <View
+            className={`${scanning ? "bg-white border-2 border-line" : pressed ? "bg-pine-deep" : "bg-pine"} rounded-2xl h-14 items-center flex-row justify-center`}
+          >
+            {scanning ? (
+              <ActivityIndicator color="#1F5C4E" size="small" style={{ marginRight: 8 }} />
+            ) : (
+              <MaterialIcons name="bluetooth-searching" size={22} color="#FFFFFF" style={{ marginRight: 8 }} />
+            )}
+            <Text className={`${scanning ? "text-ink" : "text-white"} text-[17px] font-strong`}>
+              {scanning ? "Searching… tap to stop" : "Search for pillbox"}
+            </Text>
+          </View>
         )}
-        <Text className="text-white text-base font-bold uppercase tracking-wider">
-          {scanning ? "⏹ Stop Scanning" : "🔍 Scan for Devices"}
-        </Text>
       </Pressable>
 
       {/* Empty state */}
       {discoveredDevices.length === 0 && !scanning && (
-        <View className="items-center mt-20">
-          <View className="bg-blue-100 rounded-2xl w-20 h-20 items-center justify-center mb-4 border border-blue-200">
-            <Text className="text-4xl">📡</Text>
-          </View>
-          <Text className="text-slate-500 text-base text-center font-medium">
-            No devices found.{"\n"}Press scan to search for Bluetooth devices.
+        <View className="items-center mt-12 px-6">
+          <MaterialIcons name="bluetooth" size={40} color="#8A989F" />
+          <Text className="text-ink-soft text-[15px] text-center mt-3 leading-[22px]">
+            No pillbox found yet. Tap Search for pillbox to look again.
           </Text>
         </View>
       )}

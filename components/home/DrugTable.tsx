@@ -1,18 +1,11 @@
-import {
-  Table,
-  TableBody,
-  TableData,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Text } from "@/components/ui/text";
+import { PINE, SLOT_THEMES } from "@/constants/slots";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useState } from "react";
 import { Modal, Pressable, View } from "react-native";
 import slugify from "slugify";
 import type { Drug, TimeSlotKey } from "./types";
-import { TIME_FIELDS, TIME_LABELS } from "./types";
+import { TIME_FIELDS } from "./types";
 
 type DrugTableProps = {
   data: Drug[];
@@ -26,6 +19,14 @@ type DrugTableProps = {
   onLabelPress: (label: string) => void;
 };
 
+const NAME_COL = "flex-[1.35]";
+const SLOT_COL = "flex-1";
+
+/**
+ * The plan, laid out like the pillbox: one row per compartment, one column per
+ * dose time. In edit mode every number and time is outlined to show it can be
+ * tapped.
+ */
 export function DrugTable({
   data,
   editing,
@@ -41,191 +42,153 @@ export function DrugTable({
     index: number;
     field: TimeSlotKey;
   } | null>(null);
+  const popupSlot = popup ? TIME_FIELDS.indexOf(popup.field) : 0;
+
   return (
-    <View className="rounded-2xl overflow-hidden bg-white shadow-sm border border-blue-100">
-      <Table className="w-full table-fixed">
-        <TableHeader className="mb-[0.3rem]">
-          <TableRow className={`border-b-0 bg-blue-800`}>
-            <TableHead className="px-3 py-3 text-center min-h-[52px]">
-              <View className="w-full h-full">
-                <View className=" p-2 w-full h-full items-center justify-center">
-                  <Text className="text-[11px] font-bold text-white uppercase tracking-wider ">
-                    Medicine
-                  </Text>
-                </View>
-              </View>
-            </TableHead>
+    <View className="bg-white rounded-2xl border border-line overflow-hidden">
+      {/* Dose-time header: name + time, tappable in edit mode to change the time */}
+      <View className="flex-row px-2 pt-2 pb-1 gap-1.5">
+        <View className={`${NAME_COL} justify-end pb-2 pl-2`}>
+          <Text className="text-[13px] text-ink-soft">Compartment</Text>
+        </View>
+        {SLOT_THEMES.map((theme, i) => (
+          <Pressable
+            key={theme.name}
+            onPress={() => onHeaderPress(i)}
+            disabled={!editing}
+            accessibilityRole={editing ? "button" : undefined}
+            accessibilityLabel={`${theme.name} at ${times[i]}${editing ? ", change time" : ""}`}
+            className={`${SLOT_COL} rounded-xl overflow-hidden ${theme.washBg} ${editing ? "border-2 border-pine" : "border-2 border-transparent"}`}
+          >
+            <View className={`h-1.5 ${theme.stripe}`} />
+            <View className="items-center py-1.5">
+              <Text className={`text-[13px] font-strong ${theme.inkText}`}>
+                {theme.name}
+              </Text>
+              <Text className={`text-[17px] font-strong ${theme.inkText}`}>
+                {times[i]}
+              </Text>
+            </View>
+          </Pressable>
+        ))}
+      </View>
 
-            {TIME_LABELS.map((label, i) => (
-              <TableHead
-                key={label}
-                className="px-1 py-3 text-center min-h-[52px]"
-              >
-                <Pressable
-                  onPress={() => onHeaderPress(i)}
-                  className="w-full h-full"
-                >
-                  <View
-                    className={`${editing ? "bg-amber-300" : "bg-blue-700"} rounded-lg p-2 w-full h-full items-center justify-center border border-blue-500`}
-                  >
-                    <Text
-                      className={`${editing ? "text-amber-950" : "text-white"} text-[11px] font-bold uppercase tracking-wider`}
-                    >
-                      {label}
-                    </Text>
-                  </View>
-                </Pressable>
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-
-        <TableBody className="flex-col gap-1">
-          {data.map((item, index) => (
-            <TableRow
-              key={index}
-              className={`${index % 2 === 0 ? "bg-white" : "bg-blue-50/70"} border-t border-blue-100`}
+      {data.map((item, index) => {
+        const slug = slugify(item.name, {
+          lower: true,
+          strict: true,
+          replacement: "-",
+        });
+        const hasPhoto = Boolean(photos[slug]);
+        const hasNote = Boolean(notes[slug]);
+        return (
+          <View
+            key={index}
+            className="flex-row items-center px-2 py-1 gap-1.5 border-t border-line"
+          >
+            <Pressable
+              onPress={() => onLabelPress(item.name)}
+              accessibilityRole="button"
+              accessibilityLabel={`${item.name}, photo and note`}
+              className={`${NAME_COL} min-h-[52px] justify-center pl-2 rounded-lg`}
             >
-              <TableData className="px-3 py-2 text-center min-h-[52px]">
-                <Pressable
-                  onPress={() => onLabelPress(item.name)}
-                  className={`${editing ? "bg-amber-300" : "bg-blue-100"} rounded-xl min-h-12 h-full w-full items-center justify-center border border-blue-200`}
-                >
-                  <Text className="text-slate-900 text-base font-bold">
-                    {item.name}
-                  </Text>
-                  {(() => {
-                    const slug = slugify(item.name, {
-                      lower: true,
-                      strict: true,
-                      replacement: "-",
-                    });
+              <Text className="text-[17px] font-strong text-ink">{item.name}</Text>
+              <View className="flex-row items-center gap-1.5 mt-0.5">
+                <MaterialIcons
+                  name="photo-camera"
+                  size={15}
+                  color={hasPhoto ? PINE : "#C3CCC9"}
+                />
+                <MaterialIcons
+                  name="sticky-note-2"
+                  size={14}
+                  color={hasNote ? PINE : "#C3CCC9"}
+                />
+              </View>
+            </Pressable>
 
-                    const photoExists = Boolean(photos[slug]);
-                    const noteExists = Boolean(notes[slug]);
-
-                    return (
-                      <View className="flex-row items-center gap-1 mt-1">
-                        {/* Photo */}
-                        <MaterialIcons
-                          name="photo-camera"
-                          size={16}
-                          color={photoExists ? "#1e3a8a" : "#94a3b8"}
-                        />
-
-                        <Text className="text-slate-400 text-xs">/</Text>
-
-                        {/* Note */}
-                        <MaterialIcons
-                          name="sticky-note-2"
-                          size={14}
-                          color={noteExists ? "#1e3a8a" : "#94a3b8"}
-                        />
-                      </View>
-                    );
-                  })()}
-                </Pressable>
-              </TableData>
-
-              {TIME_FIELDS.map((field) => (
-                <TableData
-                  key={field}
-                  className="px-1 py-2 text-center min-h-[52px]"
-                >
+            {TIME_FIELDS.map((field, i) => {
+              const qty = item[field];
+              const theme = SLOT_THEMES[i];
+              return (
+                <View key={field} className={`${SLOT_COL} items-center`}>
                   <Pressable
                     onPress={() => editing && setPopup({ index, field })}
                     disabled={!editing}
-                    className={`rounded-xl w-12 h-12 items-center justify-center border ${item[field] > 0 ? "bg-blue-100 border-blue-200" : "bg-slate-100 border-slate-200"}`}
+                    accessibilityRole={editing ? "button" : undefined}
+                    accessibilityLabel={`${item.name}, ${theme.name}: ${qty} ${qty === 1 ? "tablet" : "tablets"}`}
+                    className={`w-12 h-12 rounded-xl items-center justify-center ${qty > 0 ? theme.washBg : ""} ${editing ? "border-2 border-pine" : "border-2 border-transparent"}`}
                   >
                     <Text
-                      className={`${item[field] > 0 ? "text-blue-900" : "text-slate-500"} text-xl font-extrabold`}
+                      className={`text-[21px] font-strong ${qty > 0 ? theme.inkText : "text-ink-faint"}`}
                     >
-                      {item[field]}
+                      {qty > 0 ? qty : "–"}
                     </Text>
                   </Pressable>
-                </TableData>
-              ))}
-            </TableRow>
-          ))}
+                </View>
+              );
+            })}
+          </View>
+        );
+      })}
 
-          {/* Time Row */}
-          <TableRow className="bg-blue-600 border-b-0 mt-[0.1rem]">
-            <TableData className="px-3 py-3 min-h-[52px] text-center">
-              <View className="flex-1 h-full w-full flex items-center justify-center">
-                <Text className="text-white text-sm font-bold uppercase tracking-wider">
-                  Time
-                </Text>
-              </View>
-            </TableData>
-
-            {times.map((t, i) => (
-              <TableData key={i} className="px-1 py-3 min-h-[52px] text-center">
-                <Pressable
-                  onPress={() => onHeaderPress(i)}
-                  hitSlop={8}
-                  className=""
-                >
-                  <View
-                    className={`${editing ? "bg-amber-300" : "bg-white"} rounded-lg p-2 w-full h-full items-center justify-center border border-blue-100`}
-                  >
-                    <Text className="text-blue-700 text-base font-bold">
-                      {t}
-                    </Text>
-                  </View>
-                </Pressable>
-              </TableData>
-            ))}
-          </TableRow>
-        </TableBody>
-      </Table>
-
-      {/* +/- Popup */}
+      {/* Quantity popup */}
       <Modal
         visible={popup !== null}
         transparent
+        statusBarTranslucent
         animationType="fade"
         onRequestClose={() => setPopup(null)}
       >
         <Pressable
-          className="flex-1 items-center justify-center bg-black/50"
+          className="flex-1 items-center justify-center bg-black/50 px-8"
           onPress={() => setPopup(null)}
         >
           <Pressable
-            className="bg-white rounded-2xl p-6 items-center gap-4 min-w-[200px] border border-blue-100 shadow-lg"
+            className="bg-white rounded-3xl w-full max-w-xs overflow-hidden"
             onPress={(e) => e.stopPropagation()}
           >
             {popup && (
               <>
-                <Text className="text-lg font-bold text-black">
-                  {data[popup.index]?.name} — {popup.field}
-                </Text>
-                <Text className="text-3xl font-extrabold text-blue-900">
-                  {data[popup.index]?.[popup.field]}
-                </Text>
-                <View className="flex-row gap-6">
+                <View className={`h-2 ${SLOT_THEMES[popupSlot].stripe}`} />
+                <View className="p-6 items-center">
+                  <Text className="text-[17px] font-strong text-ink">
+                    {data[popup.index]?.name}
+                  </Text>
+                  <Text className={`text-[15px] ${SLOT_THEMES[popupSlot].inkText}`}>
+                    {SLOT_THEMES[popupSlot].name} dose
+                  </Text>
+                  <View className="flex-row items-center gap-6 my-5">
+                    <Pressable
+                      onPress={() => onDecrement(popup.index, popup.field)}
+                      accessibilityLabel="One tablet less"
+                      className="w-16 h-16 rounded-full items-center justify-center border-2 border-line"
+                    >
+                      <MaterialIcons name="remove" size={30} color="#1B2A33" />
+                    </Pressable>
+                    <View className="min-w-[64px] items-center">
+                      <Text className="text-[44px] leading-[52px] font-strong text-ink">
+                        {data[popup.index]?.[popup.field]}
+                      </Text>
+                      <Text className="text-[13px] text-ink-soft">
+                        {data[popup.index]?.[popup.field] === 1 ? "tablet" : "tablets"}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => onIncrement(popup.index, popup.field)}
+                      accessibilityLabel="One tablet more"
+                      className="w-16 h-16 rounded-full items-center justify-center bg-pine"
+                    >
+                      <MaterialIcons name="add" size={30} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
                   <Pressable
-                    onPress={() => {
-                      onDecrement(popup.index, popup.field);
-                    }}
-                    className="bg-rose-500 w-14 h-14 rounded-full items-center justify-center"
+                    onPress={() => setPopup(null)}
+                    className="self-stretch py-3.5 rounded-xl bg-pine-wash items-center"
                   >
-                    <Text className="text-white text-2xl font-bold">−</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      onIncrement(popup.index, popup.field);
-                    }}
-                    className="bg-blue-600 w-14 h-14 rounded-full items-center justify-center"
-                  >
-                    <Text className="text-white text-2xl font-bold">+</Text>
+                    <Text className="text-[17px] font-strong text-pine-deep">Done</Text>
                   </Pressable>
                 </View>
-                <Pressable
-                  onPress={() => setPopup(null)}
-                  className="mt-2 px-6 py-2 bg-blue-100 rounded-lg"
-                >
-                  <Text className="text-blue-800 font-bold">Done</Text>
-                </Pressable>
               </>
             )}
           </Pressable>

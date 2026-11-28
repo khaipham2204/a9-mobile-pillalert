@@ -1,5 +1,4 @@
-import { Text } from "@/components/ui/text";
-import { Modal, Pressable, View } from "react-native";
+import { Dialog } from "./Dialog";
 
 type SendErrorModalProps = {
   message: string | null;
@@ -18,50 +17,15 @@ export function SendErrorModal({
   onClose,
 }: SendErrorModalProps) {
   return (
-    <Modal
+    <Dialog
       visible={message !== null}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
-      <Pressable
-        onPress={onClose}
-        className="flex-1 bg-black/60 items-center justify-center px-6"
-      >
-        <Pressable
-          onPress={(e) => e.stopPropagation()}
-          className="w-full max-w-sm"
-        >
-          <View className="bg-white rounded-3xl p-6 border border-rose-100 shadow-lg">
-            <View className="items-center mb-4">
-              <Text className="text-4xl mb-2">⚠️</Text>
-              <Text className="text-slate-900 font-bold text-lg text-center">
-                Couldn&apos;t send to the board
-              </Text>
-              <Text className="text-slate-500 text-xs text-center mt-1">
-                {message} Your changes were not saved — retry, or undo them.
-              </Text>
-            </View>
-
-            <View className="flex-row gap-3">
-              <Pressable
-                onPress={onRevert}
-                className="flex-1 bg-slate-100 active:bg-slate-200 rounded-xl py-3 items-center border border-slate-200"
-              >
-                <Text className="text-slate-700 font-bold text-sm">
-                  Undo changes
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={onRetry}
-                className="flex-1 bg-blue-600 active:bg-blue-700 rounded-xl py-3 items-center"
-              >
-                <Text className="text-white font-bold text-sm">Retry</Text>
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      </Pressable>
-    </Modal>
+      tone="problem"
+      icon="sync-problem"
+      title="The plan didn't reach the pillbox"
+      body={`${message ?? ""} Your changes aren't saved yet. Keep the phone next to the pillbox and try again, or undo the changes.`.trim()}
+      primary={{ label: "Try again", onPress: onRetry }}
+      secondary={{ label: "Undo changes", onPress: onRevert }}
+      onClose={onClose}
+    />
   );
 }
