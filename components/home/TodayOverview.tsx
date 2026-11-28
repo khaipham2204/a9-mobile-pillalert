@@ -112,10 +112,13 @@ function NextDose({ day, now, onOpenDose, onEditPlan }: Props) {
     ? lateMin >= 2 ? `${lateMin} min late` : "Take it now"
     : formatCountdown(slot.minutes!, tomorrow, now);
 
-  // Same build as the day-strip tiles: the lid colour runs across the top.
+  // The lid colour runs across the top. No overflow clipping here: on Android
+  // a rounded, borderless overflow-hidden View stopped drawing its children
+  // when this card changed while mounted (blank card after saving a plan or
+  // when the next dose moved on). The stripe rounds its own top corners.
   return (
-    <View className={`rounded-2xl mb-6 overflow-hidden ${theme.washBg}`}>
-      <View className={`h-2 ${theme.stripe}`} />
+    <View className={`rounded-2xl mb-6 ${theme.washBg}`}>
+      <View className={`h-2 rounded-t-2xl ${theme.stripe}`} />
       <View className="p-5">
         <View className="flex-row items-center">
           <MaterialIcons name={theme.icon} size={20} color={theme.ink} />
