@@ -4,12 +4,12 @@ import { DoseHistory } from "@/components/home/DoseHistory";
 import { DrugNoteModal } from "@/components/home/DrugNoteModal";
 import { DrugTable } from "@/components/home/DrugTable";
 import { FirmwareUpdateCard } from "@/components/firmware-update-card";
-import { AppBar, Panel } from "@/components/layout/Chrome";
+import { StatusBarBackdrop } from "@/components/StatusBarBackdrop";
 import { SendErrorModal } from "@/components/home/SendErrorModal";
 import { SendSuccessModal } from "@/components/home/SendSuccessModal";
 import { LabelPickerModal } from "@/components/home/LabelPickerModal";
 import { TimePickerModal } from "@/components/home/TimePickerModal";
-import { ConnectionStatus } from "@/components/home/ConnectionStatus";
+import { TodayHeader } from "@/components/home/TodayHeader";
 import { TodayOverview } from "@/components/home/TodayOverview";
 import { summarizeDay, useNow } from "@/components/home/today";
 import {
@@ -28,13 +28,12 @@ import { useHomeStore } from "@/store/homeStore";
 import type { RootStackParamList, TabParamList } from "@/types/navigation";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
-import { C } from "@/constants/design";
-import { format } from "date-fns";
 import type { RouteProp } from "@react-navigation/native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef } from "react";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ActivityIndicator,
   AppState,
@@ -61,6 +60,7 @@ export default function HomeScreen() {
   const now = useNow();
   // "Set up plan" scrolls the table into view; otherwise nothing on screen changes
   const scrollRef = useRef<ScrollView>(null);
+  const insets = useSafeAreaInsets();
   const planY = useRef(0);
 
   const {
@@ -248,29 +248,24 @@ export default function HomeScreen() {
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
-  const savePressDisabled = editLocked || saving;
-
   return (
-    <View className="flex-1 bg-canvas">
-      <AppBar
-        title="Today"
-        right={
-          <ConnectionStatus
-            connected={!!connectedDevice}
+    <View className="flex-1 bg-paper">
+      <ScrollView ref={scrollRef} className="flex-1">
+        <View className="px-5 pt-14 pb-10">
+          <TodayHeader
+            now={now}
+            connectedName={
+              connectedDevice
+                ? (connectedDevice.localName ?? connectedDevice.name ?? "PillAlert")
+                : null
+            }
             connecting={connecting}
-            onPress={() =>
+            onPressStatus={() =>
               connectedDevice
                 ? tabNavigation.navigate("Settings")
                 : navigation.navigate("BleDevices")
             }
           />
-        }
-      />
-      <ScrollView ref={scrollRef} className="flex-1">
-        <View className="px-4 pt-4 pb-8">
-          <Text className="text-[15px] text-ink-2 mb-3">
-            {format(now, "EEEE, d MMMM yyyy")}
-          </Text>
           {/* Firmware update (OTA) — only when the board is outdated or mid-update */}
           <FirmwareUpdateCard />
           <TodayOverview
@@ -280,87 +275,89 @@ export default function HomeScreen() {
             onEditPlan={() => {
               if (editLocked) return;
               setEditing(true);
-              scrollRef.current?.scrollTo({ y: Math.max(0, planY.current - 8), animated: true });
+              scrollRef.current?.scrollTo({ y: Math.max(0, planY.current - insets.top - 12), animated: true });
             }}
           />
 
           {/* Plan */}
-          <View onLayout={(e) => (planY.current = e.nativeEvent.layout.y)}>
-            <Panel
-              title="Medication plan"
-              action={
-                editing ? (
-                  <Text className="text-[13px] font-medium text-brand">Editing</Text>
-                ) : editLocked ? (
-                  <View className="flex-row items-center">
-                    {firmwareBusy && (
-                      <ActivityIndicator size="small" color={C.ink3} style={{ marginRight: 6 }} />
-                    )}
-                    <Text className="text-[13px] text-ink-3">{editLockedLabel}</Text>
-                  </View>
-                ) : (
-                  <Pressable
-                    onPress={() => setEditing(true)}
-                    accessibilityRole="button"
-                    hitSlop={10}
-                    className="flex-row items-center"
-                  >
-                    <MaterialIcons name="edit" size={16} color={C.brand} />
-                    <Text className="text-[15px] font-medium text-brand ml-1">Edit</Text>
-                  </Pressable>
-                )
-              }
-            >
-              {editing && (
-                <Text className="text-[14px] leading-[20px] text-ink-2 px-4 pt-3">
-                  Tap a value to change the number of tablets, or a time to
-                  change the dose time. Changes apply after they are sent to
-                  the pillbox.
-                </Text>
-              )}
-              <DrugTable
-                data={data}
-                notes={notes}
-                editing={editing}
-                photos={photos}
-                times={times}
-                onIncrement={increment}
-                onDecrement={decrement}
-                onHeaderPress={handleHeaderPress}
-                onLabelPress={openLabelPicker}
-              />
-              {editing && (
-                // Pressed colour on an inner View (see firmware card for why)
-                <Pressable
-                  onPress={handleSave}
-                  disabled={savePressDisabled}
-                  accessibilityRole="button"
-                  className="m-4 mt-3"
-                >
-                  {({ pressed }) => (
-                    <View
-                      className={`h-12 rounded-md flex-row items-center justify-center ${pressed ? "bg-brand-deep" : "bg-brand"}`}
-                      style={savePressDisabled ? { opacity: 0.55 } : undefined}
-                    >
-                      {saving && (
-                        <ActivityIndicator color="#FFFFFF" size="small" style={{ marginRight: 8 }} />
-                      )}
-                      <Text className="font-strong text-[16px] text-white">
-                        {saving
-                          ? "Sending to pillbox…"
-                          : editLocked
-                            ? editLockedLabel
-                            : "Send to pillbox"}
-                      </Text>
-                    </View>
-                  )}
-                </Pressable>
-              )}
-            </Panel>
+          <View
+            className="flex-row items-end justify-between mb-2"
+            onLayout={(e) => (planY.current = e.nativeEvent.layout.y)}
+          >
+            <Text className="font-strong text-[21px] text-ink">Pillbox plan</Text>
+            {editing && (
+              <Text className="text-[13px] text-pine-deep font-strong">
+                Editing
+              </Text>
+            )}
           </View>
+          {editing && (
+            <Text className="text-[15px] text-ink-soft mb-3 leading-[22px]">
+              Tap a number to change the tablets, or a time to move the
+              reminder. Save to send the plan to the pillbox.
+            </Text>
+          )}
+          <DrugTable
+            data={data}
+            notes={notes}
+            editing={editing}
+            photos={photos}
+            times={times}
+            onIncrement={increment}
+            onDecrement={decrement}
+            onHeaderPress={handleHeaderPress}
+            onLabelPress={openLabelPicker}
+          />
+          {/* Edit / save — the pressed colour lives on an inner View (see firmware card) */}
+          <Pressable
+            onPress={editing ? handleSave : () => setEditing(true)}
+            disabled={editLocked || (editing && saving)}
+            accessibilityRole="button"
+            className="mt-4"
+          >
+            {({ pressed }) => (
+              <View
+                className={`h-14 rounded-2xl flex-row items-center justify-center ${
+                  editing
+                    ? pressed ? "bg-pine-deep" : "bg-pine"
+                    : pressed ? "bg-pine-wash" : "bg-white"
+                } ${editing ? "" : "border-2 border-pine"}`}
+                style={editLocked || (editing && saving) ? { opacity: 0.55 } : undefined}
+              >
+                {(firmwareBusy || saving) && (
+                  <ActivityIndicator
+                    color={editing ? "#FFFFFF" : "#1F5C4E"}
+                    size="small"
+                    style={{ marginRight: 8 }}
+                  />
+                )}
+                {!firmwareBusy && !saving && !editLocked && (
+                  <MaterialIcons
+                    name={editing ? "send" : "edit"}
+                    size={20}
+                    color={editing ? "#FFFFFF" : "#1F5C4E"}
+                    style={{ marginRight: 8 }}
+                  />
+                )}
+                <Text
+                  className={`font-strong text-[17px] ${editing ? "text-white" : "text-pine"}`}
+                >
+                  {saving
+                    ? "Sending to the pillbox…"
+                    : editLocked
+                      ? editLockedLabel
+                      : editing
+                        ? "Save and send to pillbox"
+                        : "Edit plan"}
+                </Text>
+              </View>
+            )}
+          </Pressable>
           <DoseHistory history={history} />
         </View>
       </ScrollView>
+
+      <StatusBarBackdrop />
 
       {/* Image Preview Modal */}
       <Modal

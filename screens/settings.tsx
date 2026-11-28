@@ -1,5 +1,5 @@
 import { FirmwareUpdateCard } from "@/components/firmware-update-card";
-import { AppBar } from "@/components/layout/Chrome";
+import { StatusBarBackdrop } from "@/components/StatusBarBackdrop";
 import { DisclaimerModal } from "@/components/home/DisclamerModel";
 import { PhoneRemindersSection } from "@/components/home/PhoneRemindersCard";
 import { SettingsRow, SettingsSection } from "@/components/settings/SettingsList";
@@ -49,14 +49,16 @@ export default function SettingsScreen() {
     );
 
   return (
-    <View className="flex-1 bg-canvas">
-      <AppBar title="Settings" />
-      <ScrollView contentContainerClassName="px-4 pt-5 pb-8">
+    <View className="flex-1 bg-paper">
+      <ScrollView contentContainerClassName="px-5 pt-14 pb-10">
+        <Text className="font-strong text-[30px] leading-[36px] text-ink mb-6">
+          Settings
+        </Text>
 
         <SettingsSection
           title="Pillbox"
           footer={
-            <Text className="text-[13px] text-ink-2">
+            <Text className="text-[13px] text-ink-soft">
               Software: app {FIRMWARE_BUNDLE.version}
               {boardVersion ? `, pillbox ${boardVersion}` : ""}
             </Text>
@@ -65,7 +67,7 @@ export default function SettingsScreen() {
           <SettingsRow
             first
             icon={name ? "bluetooth-connected" : "bluetooth-disabled"}
-            label={name ? `Connected: ${name}` : "Not connected"}
+            label={name ? `Connected to ${name}` : "Not connected"}
             detail={name ? undefined : "Connect to send your plan to the pillbox"}
             tone={name ? "primary" : "default"}
           />
@@ -114,6 +116,8 @@ export default function SettingsScreen() {
           />
         </SettingsSection>
       </ScrollView>
+
+      <StatusBarBackdrop />
 
       <DisclaimerModal
         visible={showDisclaimer}
