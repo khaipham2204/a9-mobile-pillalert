@@ -20,15 +20,15 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        // PillAlert clinical palette: neutral surfaces, one brand blue,
-        // colour reserved for meaning (taken / due / missed).
-        canvas: "#F4F6F8",
-        surface: "#FFFFFF",
-        rule: "#DCE1E7",
-        ink: { DEFAULT: "#1B2530", 2: "#4B5563", 3: "#7C8693" },
-        brand: { DEFAULT: "#0A5BA8", deep: "#084A89", tint: "#EAF1F9" },
-        ok: { DEFAULT: "#1D7A46", tint: "#E7F3EC" },
-        danger: { DEFAULT: "#B42318", tint: "#FBEAE8" },
+        // PillAlert palette — one colour per dose time, like the lids of a pill organiser
+        paper: "#F6F8F7",
+        ink: { DEFAULT: "#1B2A33", soft: "#4E5F69", faint: "#8A989F" },
+        line: "#DCE3E0",
+        pine: { DEFAULT: "#1F5C4E", deep: "#174A3F", wash: "#E3EFEA" },
+        dawn: { DEFAULT: "#C9821F", wash: "#FBEFD9", ink: "#6B4208" },
+        noon: { DEFAULT: "#2F7FB8", wash: "#E1EEF8", ink: "#13466B" },
+        dusk: { DEFAULT: "#5A4C9C", wash: "#EAE7F5", ink: "#2F2560" },
+        alert: { DEFAULT: "#B4372E", wash: "#F8E3E1" },
         primary: {
           50: "#e5e5e5",
           100: "#d4d4d4",
@@ -181,11 +181,10 @@ module.exports = {
       },
       fontFamily: {
         heading: undefined,
-        // IBM Plex Sans. Android cannot pick a weight inside one family,
-        // so each weight is its own family.
-        body: ["IBMPlexSans_400Regular"],
-        medium: ["IBMPlexSans_500Medium"],
-        strong: ["IBMPlexSans_600SemiBold"],
+        // Atkinson Hyperlegible (Braille Institute) — built for low-vision readers.
+        // Android cannot pick a weight inside one family, so bold is its own family.
+        body: ["AtkinsonHyperlegible_400Regular"],
+        strong: ["AtkinsonHyperlegible_700Bold"],
         mono: undefined,
         jakarta: ["var(--font-plus-jakarta-sans)"],
         roboto: ["var(--font-roboto)"],

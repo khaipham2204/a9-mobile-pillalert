@@ -1,5 +1,5 @@
 import { Text } from "@/components/ui/text";
-import { C } from "@/constants/design";
+import { INK_FAINT, INK_SOFT } from "@/constants/slots";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
@@ -14,12 +14,12 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <View className="mb-6">
-      <Text className="font-medium text-[13px] text-ink-2 mb-1.5 ml-1">{title}</Text>
-      <View className="bg-surface rounded-lg border border-rule overflow-hidden">
+    <View className="mb-7">
+      <Text className="font-strong text-[15px] text-ink-soft mb-2 ml-1">{title}</Text>
+      <View className="bg-white rounded-2xl border border-line overflow-hidden">
         {children}
       </View>
-      {footer ? <View className="mt-1.5 mx-1">{footer}</View> : null}
+      {footer ? <View className="mt-2 mx-1">{footer}</View> : null}
     </View>
   );
 }
@@ -48,29 +48,32 @@ export function SettingsRow({
   first,
   external,
 }: RowProps) {
-  const color = tone === "danger" ? C.danger : tone === "primary" ? C.brand : C.ink;
+  const color =
+    tone === "danger" ? "#B4372E" : tone === "primary" ? "#1F5C4E" : "#1B2A33";
   return (
     <Pressable
       onPress={onPress}
       disabled={!onPress || disabled || busy}
       accessibilityRole={onPress ? "button" : undefined}
-      className={`flex-row items-center px-4 min-h-[52px] py-2.5 ${first ? "" : "border-t border-rule"}`}
-      style={disabled ? { opacity: 0.45 } : undefined}
+      className={`flex-row items-center px-4 min-h-[56px] py-3 ${first ? "" : "border-t border-line"}`}
+      style={disabled ? { opacity: 0.5 } : undefined}
     >
-      <MaterialIcons name={icon} size={20} color={tone === "default" ? C.ink2 : color} />
-      <View className="flex-1 ml-3.5">
-        <Text className="text-[15px]" style={{ color }}>
+      <MaterialIcons name={icon} size={22} color={tone === "default" ? INK_SOFT : color} />
+      <View className="flex-1 ml-3">
+        <Text className="text-[17px] font-strong" style={{ color }}>
           {label}
         </Text>
-        {detail ? <Text className="text-[13px] text-ink-2 mt-0.5">{detail}</Text> : null}
+        {detail ? (
+          <Text className="text-[13px] text-ink-soft mt-0.5">{detail}</Text>
+        ) : null}
       </View>
       {busy ? (
-        <ActivityIndicator size="small" color={C.ink3} />
+        <ActivityIndicator size="small" color={INK_SOFT} />
       ) : onPress ? (
         <MaterialIcons
           name={external ? "open-in-new" : "chevron-right"}
-          size={external ? 16 : 20}
-          color={C.ink3}
+          size={external ? 18 : 22}
+          color={INK_FAINT}
         />
       ) : null}
     </Pressable>

@@ -79,7 +79,7 @@ export function PhoneRemindersSection() {
       footer={
         <Text
           accessibilityLiveRegion="polite"
-          className={`text-[13px] leading-[19px] ${result ? (result.ok ? "text-brand-deep" : "text-danger") : "text-ink-2"}`}
+          className={`text-[13px] leading-[19px] ${result ? (result.ok ? "text-pine-deep" : "text-alert") : "text-ink-soft"}`}
         >
           {result?.text ??
             "The phone reminds you even when the pillbox is out of reach. If a reminder doesn't arrive, check that notifications and alarms are allowed."}

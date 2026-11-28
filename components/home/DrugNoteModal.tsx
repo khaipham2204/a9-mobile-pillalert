@@ -24,12 +24,12 @@ function DrugNoteModalContent({
   const [text, setText] = useState(initialValue);
 
   return (
-    <View className="bg-surface rounded-lg p-5">
-      <Text className="text-ink font-strong text-[18px] text-center mb-1">
-        {label}
+    <View className="bg-white rounded-3xl p-6 border border-blue-100 shadow-lg">
+      <Text className="text-slate-900 font-bold text-lg text-center mb-1">
+        📝 {label}
       </Text>
 
-      <Text className="text-ink-2 text-[13px] text-center mb-4">
+      <Text className="text-slate-500 text-xs text-center mb-4">
         {mode === "edit" ? "Add a short note" : "Saved note"}
       </Text>
 
@@ -43,42 +43,42 @@ function DrugNoteModalContent({
             placeholder="Type a note…"
             placeholderTextColor="#334155"
             textAlignVertical="top"
-            className="bg-canvas rounded-md p-3 border border-rule text-ink text-[15px] min-h-[90px]"
+            className="bg-blue-50 rounded-2xl p-4 border border-blue-100 text-slate-900 text-sm min-h-[90px]"
           />
 
-          <Text className="text-ink-3 text-[13px] text-right mt-1 mb-4">
+          <Text className="text-slate-400 text-xs text-right mt-1 mb-4">
             {text.length}/{MAX_NOTE_LENGTH}
           </Text>
 
           <View className="flex-row gap-3">
             <Pressable
               onPress={onClose}
-              className="flex-1 rounded-md h-11 items-center justify-center border border-rule"
+              className="flex-1 bg-slate-100 active:bg-slate-200 rounded-xl py-3 items-center border border-slate-200"
             >
-              <Text className="text-ink font-strong text-[15px]">Cancel</Text>
+              <Text className="text-slate-700 font-bold text-sm">Cancel</Text>
             </Pressable>
 
             <Pressable
               onPress={() => onSave(text)}
-              className="flex-1 bg-brand rounded-md h-11 items-center justify-center"
+              className="flex-1 bg-blue-600 active:bg-blue-700 rounded-xl py-3 items-center"
             >
-              <Text className="text-white font-strong text-[15px]">Save</Text>
+              <Text className="text-white font-bold text-sm">Save</Text>
             </Pressable>
           </View>
         </>
       ) : (
         <>
-          <View className="bg-canvas rounded-md p-3 border border-rule min-h-[90px] justify-center mb-4">
-            <Text className="text-ink text-[15px]">
+          <View className="bg-blue-50 rounded-2xl p-4 border border-blue-100 min-h-[90px] justify-center mb-4">
+            <Text className="text-slate-900 text-sm">
               {initialValue || "No note saved yet."}
             </Text>
           </View>
 
           <Pressable
             onPress={onClose}
-            className="rounded-md h-11 items-center justify-center border border-rule"
+            className="bg-blue-100 rounded-xl py-3 items-center"
           >
-            <Text className="text-ink font-medium text-[15px]">Close</Text>
+            <Text className="text-blue-800 font-bold text-sm">Close</Text>
           </Pressable>
         </>
       )}
@@ -103,7 +103,7 @@ export function DrugNoteModal({
     >
       <Pressable
         onPress={onClose}
-        className="flex-1 bg-black/45 items-center justify-center px-6"
+        className="flex-1 bg-black/60 items-center justify-center px-6"
       >
         <Pressable
           onPress={(e) => e.stopPropagation()}
