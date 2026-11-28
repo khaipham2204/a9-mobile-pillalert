@@ -1,3 +1,4 @@
+import * as Alarms from "@/modules/pillalert-alarms";
 import { storage } from "@/store/storage";
 import { format, set } from "date-fns";
 import * as Battery from "expo-battery";
@@ -178,6 +179,12 @@ export function speakDoseReminder(
 export async function requestNotificationPermission() {
   // Android 13 needs a channel before requesting notification permission.
   await ensureDoseChannel();
+  // Only open the system prompt when it can change something: requesting an
+  // already-granted permission still flashes the permission activity, and
+  // every time edit used to do that.
+  const current = await Notifications.getPermissionsAsync();
+  if (current.status === "granted") return true;
+  if (current.canAskAgain === false) return false;
   const { status } = await Notifications.requestPermissionsAsync();
   return status === "granted";
 }
@@ -188,8 +195,16 @@ export async function requestNotificationPermission() {
  */
 let notificationSync: Promise<boolean> = Promise.resolve(true);
 
-export function syncSlotNotifications(times: string[]): Promise<boolean> {
+/** Dose times that have at least one tablet planned. */
+export const activeSlots = (data: { morning: number; noon: number; evening: number }[]) =>
+  TIME_FIELDS.map((field) => data.some((d) => d[field] > 0));
+
+export function syncSlotNotifications(
+  times: string[],
+  active: boolean[] = TIME_FIELDS.map(() => true),
+): Promise<boolean> {
   const snapshot = [...times];
+  const activeSnapshot = [...active];
   // Mount, edits and resume can overlap. Serialize native scheduling so an
   // older request cannot delete/overwrite the latest reminder times.
   notificationSync = notificationSync.catch(() => false).then(async () => {
@@ -200,7 +215,7 @@ export function syncSlotNotifications(times: string[]): Promise<boolean> {
         const channel = await Notifications.getNotificationChannelAsync(DOSE_NOTIFICATION_CHANNEL_ID);
         if (!channel || channel.importance === Notifications.AndroidImportance.NONE) return false;
       }
-      await scheduleSlotNotifications(snapshot);
+      await scheduleSlotNotifications(snapshot, activeSnapshot);
       return true;
     } catch (err) {
       console.warn("Phone reminders were not fully scheduled:", err);
@@ -213,7 +228,11 @@ export function syncSlotNotifications(times: string[]): Promise<boolean> {
 async function ensureDoseChannel() {
   if (Platform.OS !== "android") return;
   for (const id of LEGACY_NOTIFICATION_CHANNEL_IDS) {
-    await Notifications.deleteNotificationChannelAsync(id);
+    // Deleting is not free (Android cancels the channel's notifications each
+    // time), so only touch a legacy channel that still exists.
+    if (await Notifications.getNotificationChannelAsync(id)) {
+      await Notifications.deleteNotificationChannelAsync(id);
+    }
   }
   // Without a dedicated MAX channel, reminders land in the default channel,
   // which shows silently in the shade instead of as a heads-up alert.
@@ -260,23 +279,72 @@ export async function requestBatteryOptimizationExemption() {
   }
 }
 
-export async function scheduleSlotNotifications(times: string[]) {
+const reminderContent = (i: number, time: string) => ({
+  title: `${TIME_ICONS[i]} Time to take your medication!`,
+  body: `${TIME_LABELS[i]} — ${time}. Open the app to confirm.`,
+});
+
+const isOurReminder = (request: Notifications.NotificationRequest) => {
+  const slot = request.content.data?.slotKey;
+  return (
+    request.identifier.startsWith("pillalert-dose-") ||
+    TIME_FIELDS.includes(slot as (typeof TIME_FIELDS)[number])
+  );
+};
+
+export async function scheduleSlotNotifications(
+  times: string[],
+  active: boolean[] = TIME_FIELDS.map(() => true),
+) {
   if (times.length !== TIME_FIELDS.length || times.some((t) => timeToMinutes(t) === null)) {
     throw new Error("Enter a valid time for each reminder before saving.");
   }
   await ensureDoseChannel();
   const existing = await Notifications.getAllScheduledNotificationsAsync();
 
+  if (Platform.OS === "android" && Alarms.isAvailable) {
+    // Alarm-clock alarms: ColorOS and other OEM power managers batch ordinary
+    // exact alarms (observed up to ~1 min late), but never delay these.
+    // A dose time with no tablets gets no reminder.
+    await Alarms.setDailyReminders(
+      DOSE_NOTIFICATION_CHANNEL_ID,
+      times.flatMap((t, i) => {
+        if (!active[i]) return [];
+        const minutes = timeToMinutes(t)!;
+        return [{
+          id: `pillalert-dose-${TIME_FIELDS[i]}`,
+          hour: Math.floor(minutes / 60),
+          minute: minutes % 60,
+          slotIndex: i,
+          ...reminderContent(i, t),
+        }];
+      }),
+    );
+    // Migrate: drop our expo-scheduled reminders so nothing fires twice.
+    // Never cancel unrelated notifications.
+    for (const request of existing) {
+      if (isOurReminder(request)) {
+        await Notifications.cancelScheduledNotificationAsync(request.identifier);
+      }
+    }
+    return;
+  }
+
   for (let i = 0; i < times.length; i++) {
     const minutes = timeToMinutes(times[i]);
     if (minutes === null) continue;
+    if (!active[i]) {
+      if (existing.some((r) => r.identifier === `pillalert-dose-${TIME_FIELDS[i]}`)) {
+        await Notifications.cancelScheduledNotificationAsync(`pillalert-dose-${TIME_FIELDS[i]}`);
+      }
+      continue;
+    }
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     await Notifications.scheduleNotificationAsync({
       identifier: `pillalert-dose-${TIME_FIELDS[i]}`,
       content: {
-        title: `${TIME_ICONS[i]} Time to take your medication!`,
-        body: `${TIME_LABELS[i]} — ${times[i]}. Open the app to confirm.`,
+        ...reminderContent(i, times[i]),
         data: { slotIndex: i, slotKey: TIME_FIELDS[i] },
         priority: Notifications.AndroidNotificationPriority.MAX,
         sound: "default",
@@ -299,4 +367,14 @@ export async function scheduleSlotNotifications(times: string[]) {
       await Notifications.cancelScheduledNotificationAsync(request.identifier);
     }
   }
+}
+
+/** How many of the daily dose reminders are armed on this phone. */
+export async function countScheduledReminders(): Promise<number> {
+  if (Platform.OS === "android" && Alarms.isAvailable) {
+    const armed = await Alarms.getDailyReminders();
+    return TIME_FIELDS.filter((slot) => armed.some((r) => r.id === `pillalert-dose-${slot}`)).length;
+  }
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  return TIME_FIELDS.filter((slot) => scheduled.some((r) => r.identifier === `pillalert-dose-${slot}`)).length;
 }

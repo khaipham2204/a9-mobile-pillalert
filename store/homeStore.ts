@@ -9,6 +9,7 @@ import {
   markFirstLaunchDone,
   minutesOfDay,
   speakDoseReminder,
+  activeSlots,
   syncSlotNotifications,
   timeToMinutes,
   todayKey,
@@ -379,6 +380,8 @@ export const useHomeStore = create<HomeState>()(
 
     openDoseAlert: (slotIndex) => {
       if (slotIndex < 0 || slotIndex >= TIME_FIELDS.length) return;
+      // A stale OS reminder for a dose time that has no tablets any more.
+      if (!activeSlots(get().savedData)[slotIndex]) return;
       const slotState = rollOverDay(get()._slotState);
       if (slotState.resolved[`${slotIndex}`]) {
         // Already taken/skipped today — nothing to ask.
@@ -446,9 +449,12 @@ export const useHomeStore = create<HomeState>()(
       // that fell inside the scheduled minute may simply never have happened.
       let dueIndex = -1;
       let dueMin = -1;
+      const active = activeSlots(savedData);
       for (let i = 0; i < times.length; i++) {
         const slotMin = timeToMinutes(times[i]);
         if (slotMin === null) continue;
+        // Nothing to take at this time: never ask.
+        if (!active[i]) continue;
 
         const lateBy = nowMin - slotMin;
         if (lateBy < 0 || lateBy > catchUpCap) continue;
@@ -545,7 +551,10 @@ useHomeStore.subscribe(isDoseAlertBlocked, (blocked) => {
 
 useHomeStore.subscribe(
   (s) => s.savedData,
-  (savedData) => storage.set(STORAGE_KEY_DATA, JSON.stringify(savedData)),
+  (savedData) => {
+    storage.set(STORAGE_KEY_DATA, JSON.stringify(savedData));
+    scheduleReminderSync();
+  },
 );
 
 useHomeStore.subscribe(
@@ -558,6 +567,26 @@ useHomeStore.subscribe(
   (notes) => storage.set(STORAGE_KEY_NOTES, JSON.stringify(notes)),
 );
 
+// Each ▲/▼ tap in the time picker changes `times`; re-arm the phone
+// reminders once the edits settle instead of once per tap. A saved plan
+// change re-arms too: dose times without tablets get no reminder.
+const REMINDER_SYNC_DEBOUNCE_MS = 800;
+let reminderSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Re-arm phone reminders from the current times and saved plan. */
+export function syncRemindersFromStore() {
+  const { times, savedData } = useHomeStore.getState();
+  return syncSlotNotifications(times, activeSlots(savedData));
+}
+
+function scheduleReminderSync() {
+  if (reminderSyncTimer) clearTimeout(reminderSyncTimer);
+  reminderSyncTimer = setTimeout(() => {
+    reminderSyncTimer = null;
+    void syncRemindersFromStore();
+  }, REMINDER_SYNC_DEBOUNCE_MS);
+}
+
 useHomeStore.subscribe(
   (s) => s.times,
   (times) => {
@@ -565,7 +594,7 @@ useHomeStore.subscribe(
     // Changing a time clears that slot's snooze, otherwise a slot moved to
     // "now" could stay silent for the rest of the snooze window.
     useHomeStore.setState({ _snoozedUntil: {} });
-    syncSlotNotifications(times);
+    scheduleReminderSync();
   },
 );
 
