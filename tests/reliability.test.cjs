@@ -130,7 +130,7 @@ test('failed OTA write rejects and clears pending timer', async () => {
 });
 test('OTA CRC checks use one file per reply and merge the complete result', async () => {
   const f=otaFixture('per-file');f.channel.open();
-  const result=await f.channel.info(['app.py','ble_server.py','ds1302.py','sh1106.py']);f.channel.close();
+  const result=await f.channel.info(['app.py','ble_server.py','ds3231.py','sh1106.py']);f.channel.close();
   assert.equal(f.queries.length,4);assert.equal(Object.keys(result.crcs).length,4);assert.equal(f.reads(),0);
 });
 test('a firmware version change during CRC checks fails closed', async () => {

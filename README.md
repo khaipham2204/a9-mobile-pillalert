@@ -2,7 +2,7 @@
 
 Hướng dẫn bản sửa bốn phản hồi (cài bằng link, notification, OTA, BLE), DoD và
 bộ retest: [Reliability fix and UAT — 27/11/2026](docs/20261127-reliability-fix-and-uat.md).
-Source hiện tại thuộc biến thể DS1302; xác minh đúng RTC trước khi phát hành app/firmware.
+Nhánh này là biến thể DS3231 (bản sửa app cherry-pick từ ds1302); xác minh đúng RTC trước khi phát hành app/firmware.
 
 ## Expo development
 
