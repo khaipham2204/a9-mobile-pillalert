@@ -1,8 +1,11 @@
 import { Text } from "@/components/ui/text";
+import { SLOT_THEMES } from "@/constants/slots";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Modal, Pressable, View } from "react-native";
 import { minutesOfDay, timeToMinutes } from "./helpers";
+import { tabletsLabel } from "./today";
 import type { Drug, TimeSlotKey } from "./types";
-import { TIME_FIELDS, TIME_ICONS, TIME_LABELS } from "./types";
+import { TIME_FIELDS } from "./types";
 
 type DoseAlertModalProps = {
   visible: boolean;
@@ -32,6 +35,7 @@ export function DoseAlertModal({
   if (slotIndex === null) return null;
 
   const slotKey = TIME_FIELDS[slotIndex];
+  const theme = SLOT_THEMES[slotIndex];
   const drugs = data
     .filter((d) => d[slotKey] > 0)
     .map((d) => ({ name: d.name, qty: d[slotKey] }));
@@ -43,71 +47,77 @@ export function DoseAlertModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
       animationType="slide"
       onRequestClose={onSnooze}
     >
       <Pressable
         onPress={onSnooze}
-        className="flex-1 bg-black/80 items-center justify-center px-6"
+        className="flex-1 bg-black/60 justify-end"
       >
         <Pressable onPress={(e) => e.stopPropagation()}>
-          <View className="bg-white rounded-3xl p-6 w-full max-w-sm border border-blue-100 shadow-lg">
-            {/* Header */}
-            <View className="items-center mb-4">
-              <Text className="text-4xl mb-2">{TIME_ICONS[slotIndex]}</Text>
-              <Text className="text-slate-900 font-bold text-lg text-center">
-                Time to take your medication!
-              </Text>
-              <Text className="text-slate-500 text-xs text-center mt-1">
-                {TIME_LABELS[slotIndex]}
-                {scheduledTime ? ` — ${scheduledTime}` : ""}
+          <View className="bg-white rounded-t-3xl overflow-hidden">
+            {/* Slot band */}
+            <View className={`${theme.washBg} px-6 pt-6 pb-5`}>
+              <View className="flex-row items-center">
+                <MaterialIcons name={theme.icon} size={24} color={theme.ink} />
+                <Text className={`font-strong text-[17px] ml-2 ${theme.inkText}`}>
+                  {theme.name} dose{scheduledTime ? `, ${scheduledTime}` : ""}
+                </Text>
+              </View>
+              <Text className="font-strong text-[30px] leading-[36px] text-ink mt-2">
+                Time to take your tablets
               </Text>
               {lateBy >= 2 && (
-                <Text className="text-amber-400 text-xs text-center mt-1">
-                  ⏰ {lateBy} min late
+                <Text className="text-[15px] font-strong text-alert mt-1">
+                  {lateBy} min late
                 </Text>
               )}
             </View>
+            <View className={`h-1.5 ${theme.stripe}`} />
 
-            {/* Drug list */}
-            <View className="bg-blue-50 rounded-2xl p-4 mb-6 border border-blue-100">
+            <View className="px-6 pt-4 pb-8">
               {drugs.length === 0 ? (
-                <Text className="text-slate-500 text-sm text-center">
-                  No medications scheduled for this time slot.
+                <Text className="text-[17px] text-ink-soft py-2">
+                  No tablets are planned for this time.
                 </Text>
               ) : (
                 drugs.map((d, i) => (
                   <View
-                    key={i}
-                    className="flex-row items-center justify-between py-2 border-b border-blue-100 last:border-0"
+                    key={d.name}
+                    className={`flex-row items-baseline justify-between py-3 ${i > 0 ? "border-t border-line" : ""}`}
                   >
-                    <Text className="text-blue-800 font-bold text-sm flex-1">
-                      {d.name}
+                    <Text className="text-[19px] text-ink flex-1">{d.name}</Text>
+                    <Text className={`font-strong text-[19px] ${theme.inkText}`}>
+                      {tabletsLabel(d.qty)}
                     </Text>
-                    <View className="bg-blue-600/10 rounded-lg px-3 py-1 ml-3">
-                      <Text className="text-blue-700 text-sm font-bold">
-                        {d.qty} {d.qty === 1 ? "tablet" : "tablets"}
-                      </Text>
-                    </View>
                   </View>
                 ))
               )}
-            </View>
 
-            {/* Buttons */}
-            <View className="flex-row gap-3">
-              <Pressable
-                onPress={onSkip}
-                className="flex-1 bg-slate-100 active:bg-slate-200 rounded-xl py-3 items-center border border-slate-200"
-              >
-                <Text className="text-slate-700 font-bold text-sm">Skip</Text>
-              </Pressable>
               <Pressable
                 onPress={() => onConfirm(slotKey, drugs)}
-                className="flex-2 bg-blue-600 active:bg-blue-700 rounded-xl py-3 px-6 items-center"
+                className="mt-5 bg-pine rounded-2xl py-4 items-center flex-row justify-center"
               >
-                <Text className="text-white font-bold text-sm">✓ Taken</Text>
+                <MaterialIcons name="check" size={24} color="#FFFFFF" />
+                <Text className="font-strong text-white text-[19px] ml-2">
+                  I took them
+                </Text>
               </Pressable>
+              <View className="flex-row gap-3 mt-3">
+                <Pressable
+                  onPress={onSnooze}
+                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
+                >
+                  <Text className="font-strong text-ink text-[17px]">Remind me later</Text>
+                </Pressable>
+                <Pressable
+                  onPress={onSkip}
+                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
+                >
+                  <Text className="font-strong text-ink-soft text-[17px]">Skip this dose</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
         </Pressable>

@@ -1,70 +1,56 @@
 import { Text } from "@/components/ui/text";
-import { format } from "date-fns";
-import { Alert, Pressable, View } from "react-native";
+import { SLOT_THEMES } from "@/constants/slots";
+import { format, isToday, isYesterday } from "date-fns";
+import { View } from "react-native";
+import { tabletsLabel } from "./today";
 import type { DoseRecord } from "./types";
-import { TIME_FIELDS, TIME_ICONS } from "./types";
+import { TIME_FIELDS } from "./types";
 
 type DoseHistoryProps = {
   history: DoseRecord[];
-  onClear: () => void;
 };
 
-export function DoseHistory({ history, onClear }: DoseHistoryProps) {
+const dayLabel = (d: Date) =>
+  isToday(d) ? "Today" : isYesterday(d) ? "Yesterday" : format(d, "EEE d MMM");
+
+/** Last few confirmed doses. Clearing lives in Settings, away from daily use. */
+export function DoseHistory({ history }: DoseHistoryProps) {
   if (history.length === 0) return null;
 
-  const handleClear = () => {
-    Alert.alert(
-      "Clear History",
-      "Are you sure you want to delete all dose history?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Clear", style: "destructive", onPress: onClear },
-      ],
-    );
-  };
-
   return (
-    <View className="mt-5 bg-white rounded-2xl p-4 border border-blue-100 shadow-sm">
-      <View className="flex-row items-center justify-between mb-3">
-        <Text className="text-slate-500 text-xs font-bold uppercase tracking-wider">
-          Dose History
-        </Text>
-        <Pressable
-          onPress={handleClear}
-          className="bg-blue-50 rounded-lg px-3 py-2 border border-blue-100"
-        >
-          <Text className="text-blue-700 text-xs font-bold">Clear history</Text>
-        </Pressable>
-      </View>
-
-      {history.slice(0, 5).map((record, i) => {
-        const d = new Date(record.takenAt);
-        const timeStr = format(d, "HH:mm");
-        const dateStr = format(d, "MMM d, yyyy");
-        const slotIdx = TIME_FIELDS.indexOf(record.slotKey);
-
-        return (
-          <View
-            key={i}
-            className="flex-row items-start py-3 border-b border-blue-50 last:border-0"
-          >
-            <Text className="text-base mr-3 mt-0.5">{TIME_ICONS[slotIdx]}</Text>
-            <View className="flex-1">
-              <Text className="text-slate-600 text-xs">
-                {dateStr} — {timeStr}
-              </Text>
-              <Text className="text-slate-500 text-[11px] mt-0.5">
-                {record.drugs
-                  .map(
-                    (d) =>
-                      `${d.name} ×${d.qty} ${d.qty === 1 ? "tablet" : "tablets"}`,
-                  )
-                  .join(", ")}
-              </Text>
+    <View className="mt-8">
+      <Text className="font-strong text-[21px] text-ink mb-2">Recently taken</Text>
+      <View className="bg-white rounded-2xl border border-line px-4">
+        {history.slice(0, 5).map((record, i) => {
+          const d = new Date(record.takenAt);
+          const theme = SLOT_THEMES[TIME_FIELDS.indexOf(record.slotKey)] ?? SLOT_THEMES[0];
+          return (
+            <View
+              key={record.takenAt + i}
+              className={`flex-row py-3.5 ${i > 0 ? "border-t border-line" : ""}`}
+            >
+              <View className={`w-1.5 rounded-full mr-3 ${theme.stripe}`} />
+              <View className="flex-1">
+                <View className="flex-row justify-between">
+                  <Text className="text-[17px] font-strong text-ink">
+                    {theme.name}
+                  </Text>
+                  <Text className="text-[15px] text-ink-soft">
+                    {dayLabel(d)}, {format(d, "HH:mm")}
+                  </Text>
+                </View>
+                <Text className="text-[15px] text-ink-soft mt-0.5">
+                  {record.drugs.length === 0
+                    ? "No tablets were scheduled"
+                    : record.drugs
+                        .map((x) => `${x.name}: ${tabletsLabel(x.qty)}`)
+                        .join(", ")}
+                </Text>
+              </View>
             </View>
-          </View>
-        );
-      })}
+          );
+        })}
+      </View>
     </View>
   );
 }
