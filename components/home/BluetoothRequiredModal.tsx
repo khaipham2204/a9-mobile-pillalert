@@ -19,10 +19,8 @@ export function BluetoothRequiredModal({
   return (
     <Dialog
       visible={visible}
-      tone="problem"
-      icon="bluetooth-disabled"
-      title="Connect the pillbox to save"
-      body="The new plan has to be sent to the pillbox. Connect to it, or undo the changes you just made."
+      title="Pillbox not connected"
+      body="The plan is saved only after it is sent to the pillbox. Connect the pillbox, or undo the changes."
       primary={{ label: "Connect pillbox", onPress: onConnect }}
       secondary={{ label: "Undo changes", onPress: onRevert }}
       onClose={onClose}

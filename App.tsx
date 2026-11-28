@@ -7,10 +7,11 @@ import { GluestackUIProvider } from "./components/ui/gluestack-ui-provider";
 import "./global.css";
 
 import {
-  AtkinsonHyperlegible_400Regular,
-  AtkinsonHyperlegible_700Bold,
+  IBMPlexSans_400Regular,
+  IBMPlexSans_500Medium,
+  IBMPlexSans_600SemiBold,
   useFonts,
-} from "@expo-google-fonts/atkinson-hyperlegible";
+} from "@expo-google-fonts/ibm-plex-sans";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -18,7 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Dimensions, Image, View } from "react-native";
 import { HapticTab } from "./components/haptic-tab";
 import { DISCLAIMER_KEY } from "./constants/theme";
-import { INK, INK_FAINT, LINE, PAPER, PINE } from "./constants/slots";
+import { C, FONT } from "./constants/design";
 import BleDevicesScreen from "./screens/ble-devices";
 import CameraScreen from "./screens/camera";
 import HomeScreen from "./screens/home";
@@ -34,16 +35,16 @@ import { navigationRef } from "./utils/NavigationService";
 // PHẢI gọi ở global scope (không await, không đặt trong component).
 SplashScreen.preventAutoHideAsync();
 
-// The redesign is a light, paper-and-ink interface on every phone setting.
+// One light clinical theme regardless of the phone's dark-mode setting.
 const NAV_THEME = {
   ...DefaultTheme,
   colors: {
     ...DefaultTheme.colors,
-    primary: PINE,
-    background: PAPER,
-    card: PAPER,
-    text: INK,
-    border: LINE,
+    primary: C.brand,
+    background: C.canvas,
+    card: C.surface,
+    text: C.ink,
+    border: C.rule,
   },
 };
 
@@ -57,15 +58,15 @@ function TabNavigator() {
   return (
     <Tab.Navigator
       screenOptions={{
-        tabBarActiveTintColor: PINE,
-        tabBarInactiveTintColor: INK_FAINT,
+        tabBarActiveTintColor: C.brand,
+        tabBarInactiveTintColor: C.ink3,
         tabBarStyle: {
-          backgroundColor: "#FFFFFF",
-          borderTopColor: LINE,
+          backgroundColor: C.surface,
+          borderTopColor: C.rule,
         },
         tabBarLabelStyle: {
-          fontFamily: "AtkinsonHyperlegible_700Bold",
-          fontSize: 13,
+          fontFamily: FONT.medium,
+          fontSize: 12,
         },
         headerShown: false,
         tabBarButton: HapticTab,
@@ -77,7 +78,7 @@ function TabNavigator() {
         options={{
           title: "Today",
           tabBarIcon: ({ color }) => (
-            <MaterialIcons size={28} name="today" color={color} />
+            <MaterialIcons size={24} name="event-note" color={color} />
           ),
         }}
       />
@@ -87,7 +88,7 @@ function TabNavigator() {
         options={{
           title: "Settings",
           tabBarIcon: ({ color }) => (
-            <MaterialIcons size={28} name="settings" color={color} />
+            <MaterialIcons size={24} name="settings" color={color} />
           ),
         }}
       />
@@ -102,8 +103,9 @@ export default function App() {
   const [appIsReady, setAppIsReady] = useState(false);
   // A missing font must never block the app: fall back to the system face.
   const [fontsLoaded, fontError] = useFonts({
-    AtkinsonHyperlegible_400Regular,
-    AtkinsonHyperlegible_700Bold,
+    IBMPlexSans_400Regular,
+    IBMPlexSans_500Medium,
+    IBMPlexSans_600SemiBold,
   });
 
   const handleAgree = () => {
@@ -148,7 +150,7 @@ export default function App() {
 
   return (
     <View style={{ flex: 1 }}>
-      {/* Dark icons: every screen sits on the light paper background */}
+      {/* Dark icons: every screen has a light app bar */}
       <StatusBar style="dark" />
       <GluestackUIProvider mode="dark">
         <NavigationContainer
@@ -169,11 +171,11 @@ export default function App() {
               name="BleDevices"
               component={BleDevicesScreen}
               options={{
-                title: "Connect your pillbox",
-                headerStyle: { backgroundColor: "#F6F8F7" },
-                headerTintColor: "#1B2A33",
-                headerShadowVisible: false,
-                headerTitleStyle: { fontFamily: "AtkinsonHyperlegible_700Bold" },
+                title: "Connect pillbox",
+                headerStyle: { backgroundColor: C.surface },
+                headerTintColor: C.ink,
+                headerShadowVisible: true,
+                headerTitleStyle: { fontFamily: FONT.semibold, fontSize: 18 },
               }}
             />
             <Stack.Screen

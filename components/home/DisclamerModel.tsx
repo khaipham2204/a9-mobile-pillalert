@@ -1,4 +1,5 @@
-import { Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Text } from "@/components/ui/text";
+import { Modal, Pressable, ScrollView, View } from "react-native";
 
 interface DisclaimerModalProps {
   visible: boolean;
@@ -13,16 +14,16 @@ export function DisclaimerModal({ visible, onAgree }: DisclaimerModalProps) {
       animationType="fade"
       statusBarTranslucent
     >
-      <View className="flex-1 items-center justify-center bg-black/60 px-5">
+      <View className="flex-1 items-center justify-center bg-black/45 px-5">
         <View className="w-full max-w-md overflow-hidden rounded-lg bg-white">
           {/* Header */}
-          <View className="bg-gray-600 px-5 py-4">
-            <Text className="text-lg font-bold text-white">DISCLAIMER</Text>
+          <View className="border-b border-rule px-5 py-4">
+            <Text className="text-[18px] font-strong text-ink">Medical disclaimer</Text>
           </View>
 
           {/* Content */}
           <ScrollView className="max-h-[65vh] px-5 py-5">
-            <Text className="text-sm leading-6 text-gray-700">
+            <Text className="text-[15px] leading-6 text-ink-2">
               The information provided by Pill Alert (&quot;We&quot;,
               &quot;Us&quot;, or &quot;Our&quot;) on our mobile application is
               for general information purposes only. All information on our
@@ -43,12 +44,12 @@ export function DisclaimerModal({ visible, onAgree }: DisclaimerModalProps) {
           </ScrollView>
 
           {/* Footer */}
-          <View className="border-t border-gray-200 px-5 py-4">
+          <View className="border-t border-rule px-5 py-4">
             <Pressable
               onPress={onAgree}
-              className="self-start rounded-md bg-gray-200 px-5 py-2.5 active:bg-gray-300"
+              className="self-stretch rounded-md bg-brand h-11 items-center justify-center"
             >
-              <Text className="font-semibold text-gray-900">I agree</Text>
+              <Text className="font-strong text-white text-[15px]">I agree</Text>
             </Pressable>
           </View>
         </View>

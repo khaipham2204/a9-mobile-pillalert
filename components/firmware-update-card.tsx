@@ -54,10 +54,10 @@ export function FirmwareUpdateCard() {
   if (!visible) return null;
 
   return (
-    <View className="bg-white border border-line rounded-2xl px-4 py-4 mb-5">
+    <View className="bg-surface border border-rule rounded-lg px-4 py-3.5 mb-4">
       <View className="flex-row items-center mb-1">
-        <MaterialIcons name="system-update" size={22} color="#1F5C4E" />
-        <Text className="text-ink text-[17px] font-strong ml-2 flex-1">
+        <MaterialIcons name="system-update" size={20} color="#0A5BA8" />
+        <Text className="text-ink text-[16px] font-strong ml-2 flex-1">
           {status === "error"
             ? "Pillbox update failed"
             : status === "done"
@@ -69,21 +69,21 @@ export function FirmwareUpdateCard() {
                   : "Pillbox update available"}
         </Text>
       </View>
-      <Text className="text-ink-soft text-[13px]">
+      <Text className="text-ink-2 text-[13px]">
         App {FIRMWARE_BUNDLE.version}
         {boardInfo?.version ? `, pillbox ${boardInfo.version}` : ""}
       </Text>
       {status === "idle" && (
-        <Text className="text-ink-soft text-[15px] mt-2 leading-[22px]">
-          Plan editing is paused until the pillbox runs the same version as
-          the app. Keep the phone next to the pillbox while it updates.
+        <Text className="text-ink-2 text-[15px] mt-2 leading-[22px]">
+          Plan editing is locked until the pillbox runs the same software
+          version as the app. Keep the phone near the pillbox during the update.
         </Text>
       )}
 
       {status !== "idle" && (
         <View className="mt-3">
           <View className="flex-row justify-between mb-1.5">
-            <Text className="text-ink-soft text-[15px]">
+            <Text className="text-ink-2 text-[15px]">
               {STATUS_LABEL[status]}
               {status === "uploading" && currentFile ? ` ${currentFile}` : ""}
             </Text>
@@ -93,17 +93,17 @@ export function FirmwareUpdateCard() {
               </Text>
             )}
           </View>
-          <View className="h-2.5 bg-pine-wash rounded-full overflow-hidden">
+          <View className="h-1.5 bg-brand-tint rounded-full overflow-hidden">
             <View
-              className={`h-2.5 rounded-full ${status === "error" ? "bg-alert" : "bg-pine"}`}
+              className={`h-1.5 rounded-full ${status === "error" ? "bg-danger" : "bg-brand"}`}
               style={{ width: `${Math.round(progress * 100)}%` }}
             />
           </View>
           {message && status === "done" && (
-            <Text className="text-pine-deep text-[15px] mt-2">{message}</Text>
+            <Text className="text-brand-deep text-[15px] mt-2">{message}</Text>
           )}
           {error && status === "error" && (
-            <Text className="text-alert text-[15px] mt-2">{error}</Text>
+            <Text className="text-danger text-[15px] mt-2">{error}</Text>
           )}
         </View>
       )}
@@ -113,11 +113,11 @@ export function FirmwareUpdateCard() {
           <Pressable
             onPress={cancelUpdate}
             disabled={status !== "uploading"}
-            className="flex-1 border-2 border-line rounded-xl py-3 items-center flex-row justify-center"
+            className="flex-1 border border-rule rounded-md h-11 items-center flex-row justify-center"
             style={status !== "uploading" ? { opacity: 0.6 } : undefined}
           >
-            <ActivityIndicator color="#1F5C4E" size="small" className="mr-2" />
-            <Text className="text-ink text-[17px] font-strong">
+            <ActivityIndicator color="#0A5BA8" size="small" className="mr-2" />
+            <Text className="text-ink text-[15px] font-medium">
               {status === "uploading" ? "Cancel" : "Please wait"}
             </Text>
           </Pressable>
@@ -132,9 +132,9 @@ export function FirmwareUpdateCard() {
           >
             {({ pressed }) => (
               <View
-                className={`${pressed ? "bg-pine-deep" : "bg-pine"} rounded-xl py-3.5 items-center`}
+                className={`${pressed ? "bg-brand-deep" : "bg-brand"} rounded-md h-11 items-center justify-center`}
               >
-                <Text className="text-white text-[17px] font-strong">
+                <Text className="text-white text-[15px] font-strong">
                   {status === "done"
                     ? "OK"
                     : status === "error"

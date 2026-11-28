@@ -1,5 +1,5 @@
 import { Text } from "@/components/ui/text";
-import { PINE, SLOT_THEMES } from "@/constants/slots";
+import { C, SLOT_NAMES } from "@/constants/design";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useState } from "react";
 import { Modal, Pressable, View } from "react-native";
@@ -19,13 +19,12 @@ type DrugTableProps = {
   onLabelPress: (label: string) => void;
 };
 
-const NAME_COL = "flex-[1.35]";
-const SLOT_COL = "flex-1";
+const NAME_COL = "flex-[1.3]";
+const SLOT_COL = "flex-1 items-center";
 
 /**
- * The plan, laid out like the pillbox: one row per compartment, one column per
- * dose time. In edit mode every number and time is outlined to show it can be
- * tapped.
+ * Tablets per compartment and dose time. In edit mode the cells turn into
+ * input fields and the dose times become tappable.
  */
 export function DrugTable({
   data,
@@ -45,30 +44,27 @@ export function DrugTable({
   const popupSlot = popup ? TIME_FIELDS.indexOf(popup.field) : 0;
 
   return (
-    <View className="bg-white rounded-2xl border border-line overflow-hidden">
-      {/* Dose-time header: name + time, tappable in edit mode to change the time */}
-      <View className="flex-row px-2 pt-2 pb-1 gap-1.5">
-        <View className={`${NAME_COL} justify-end pb-2 pl-2`}>
-          <Text className="text-[13px] text-ink-soft">Compartment</Text>
+    <View>
+      {/* Column headings: dose name + time (time editable in edit mode) */}
+      <View className="flex-row items-end px-4 py-2 border-b border-rule bg-canvas">
+        <View className={NAME_COL}>
+          <Text className="text-[13px] text-ink-3">Compartment</Text>
         </View>
-        {SLOT_THEMES.map((theme, i) => (
+        {SLOT_NAMES.map((name, i) => (
           <Pressable
-            key={theme.name}
+            key={name}
             onPress={() => onHeaderPress(i)}
             disabled={!editing}
             accessibilityRole={editing ? "button" : undefined}
-            accessibilityLabel={`${theme.name} at ${times[i]}${editing ? ", change time" : ""}`}
-            className={`${SLOT_COL} rounded-xl overflow-hidden ${theme.washBg} ${editing ? "border-2 border-pine" : "border-2 border-transparent"}`}
+            accessibilityLabel={`${name} ${times[i]}${editing ? ", change time" : ""}`}
+            className={SLOT_COL}
           >
-            <View className={`h-1.5 ${theme.stripe}`} />
-            <View className="items-center py-1.5">
-              <Text className={`text-[13px] font-strong ${theme.inkText}`}>
-                {theme.name}
-              </Text>
-              <Text className={`text-[17px] font-strong ${theme.inkText}`}>
-                {times[i]}
-              </Text>
-            </View>
+            <Text className="text-[13px] text-ink-3">{name}</Text>
+            <Text
+              className={`text-[15px] font-medium tabular-nums ${editing ? "text-brand underline" : "text-ink"}`}
+            >
+              {times[i]}
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -84,47 +80,43 @@ export function DrugTable({
         return (
           <View
             key={index}
-            className="flex-row items-center px-2 py-1 gap-1.5 border-t border-line"
+            className={`flex-row items-center px-4 min-h-[52px] ${index < data.length - 1 ? "border-b border-rule" : ""}`}
           >
             <Pressable
               onPress={() => onLabelPress(item.name)}
               accessibilityRole="button"
               accessibilityLabel={`${item.name}, photo and note`}
-              className={`${NAME_COL} min-h-[52px] justify-center pl-2 rounded-lg`}
+              className={`${NAME_COL} flex-row items-center py-2`}
             >
-              <Text className="text-[17px] font-strong text-ink">{item.name}</Text>
-              <View className="flex-row items-center gap-1.5 mt-0.5">
-                <MaterialIcons
-                  name="photo-camera"
-                  size={15}
-                  color={hasPhoto ? PINE : "#C3CCC9"}
-                />
-                <MaterialIcons
-                  name="sticky-note-2"
-                  size={14}
-                  color={hasNote ? PINE : "#C3CCC9"}
-                />
-              </View>
+              <Text className="text-[15px] text-ink">{item.name}</Text>
+              {hasPhoto && (
+                <MaterialIcons name="photo-camera" size={14} color={C.ink3} style={{ marginLeft: 6 }} />
+              )}
+              {hasNote && (
+                <MaterialIcons name="notes" size={14} color={C.ink3} style={{ marginLeft: 4 }} />
+              )}
             </Pressable>
 
-            {TIME_FIELDS.map((field, i) => {
+            {TIME_FIELDS.map((field) => {
               const qty = item[field];
-              const theme = SLOT_THEMES[i];
               return (
-                <View key={field} className={`${SLOT_COL} items-center`}>
-                  <Pressable
-                    onPress={() => editing && setPopup({ index, field })}
-                    disabled={!editing}
-                    accessibilityRole={editing ? "button" : undefined}
-                    accessibilityLabel={`${item.name}, ${theme.name}: ${qty} ${qty === 1 ? "tablet" : "tablets"}`}
-                    className={`w-12 h-12 rounded-xl items-center justify-center ${qty > 0 ? theme.washBg : ""} ${editing ? "border-2 border-pine" : "border-2 border-transparent"}`}
-                  >
+                <View key={field} className={SLOT_COL}>
+                  {editing ? (
+                    <Pressable
+                      onPress={() => setPopup({ index, field })}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${item.name}, ${field}: ${qty}. Change`}
+                      className="w-14 h-9 rounded-md border border-ink-3 bg-surface items-center justify-center"
+                    >
+                      <Text className="text-[16px] font-medium text-ink tabular-nums">{qty}</Text>
+                    </Pressable>
+                  ) : (
                     <Text
-                      className={`text-[21px] font-strong ${qty > 0 ? theme.inkText : "text-ink-faint"}`}
+                      className={`text-[16px] tabular-nums ${qty > 0 ? "text-ink font-medium" : "text-ink-3"}`}
                     >
                       {qty > 0 ? qty : "–"}
                     </Text>
-                  </Pressable>
+                  )}
                 </View>
               );
             })}
@@ -132,7 +124,7 @@ export function DrugTable({
         );
       })}
 
-      {/* Quantity popup */}
+      {/* Quantity stepper */}
       <Modal
         visible={popup !== null}
         transparent
@@ -141,54 +133,51 @@ export function DrugTable({
         onRequestClose={() => setPopup(null)}
       >
         <Pressable
-          className="flex-1 items-center justify-center bg-black/50 px-8"
+          className="flex-1 items-center justify-center bg-black/45 px-8"
           onPress={() => setPopup(null)}
         >
           <Pressable
-            className="bg-white rounded-3xl w-full max-w-xs overflow-hidden"
+            className="bg-surface rounded-lg w-full max-w-xs p-5"
             onPress={(e) => e.stopPropagation()}
           >
             {popup && (
               <>
-                <View className={`h-2 ${SLOT_THEMES[popupSlot].stripe}`} />
-                <View className="p-6 items-center">
-                  <Text className="text-[17px] font-strong text-ink">
-                    {data[popup.index]?.name}
-                  </Text>
-                  <Text className={`text-[15px] ${SLOT_THEMES[popupSlot].inkText}`}>
-                    {SLOT_THEMES[popupSlot].name} dose
-                  </Text>
-                  <View className="flex-row items-center gap-6 my-5">
-                    <Pressable
-                      onPress={() => onDecrement(popup.index, popup.field)}
-                      accessibilityLabel="One tablet less"
-                      className="w-16 h-16 rounded-full items-center justify-center border-2 border-line"
-                    >
-                      <MaterialIcons name="remove" size={30} color="#1B2A33" />
-                    </Pressable>
-                    <View className="min-w-[64px] items-center">
-                      <Text className="text-[44px] leading-[52px] font-strong text-ink">
-                        {data[popup.index]?.[popup.field]}
-                      </Text>
-                      <Text className="text-[13px] text-ink-soft">
-                        {data[popup.index]?.[popup.field] === 1 ? "tablet" : "tablets"}
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => onIncrement(popup.index, popup.field)}
-                      accessibilityLabel="One tablet more"
-                      className="w-16 h-16 rounded-full items-center justify-center bg-pine"
-                    >
-                      <MaterialIcons name="add" size={30} color="#FFFFFF" />
-                    </Pressable>
+                <Text className="font-strong text-[17px] text-ink">
+                  {data[popup.index]?.name}
+                </Text>
+                <Text className="text-[14px] text-ink-2 mt-0.5">
+                  {SLOT_NAMES[popupSlot]} dose, {times[popupSlot]}
+                </Text>
+                <View className="flex-row items-center justify-between my-5">
+                  <Pressable
+                    onPress={() => onDecrement(popup.index, popup.field)}
+                    accessibilityLabel="Decrease"
+                    className="w-14 h-14 rounded-md border border-rule items-center justify-center"
+                  >
+                    <MaterialIcons name="remove" size={26} color={C.ink} />
+                  </Pressable>
+                  <View className="items-center">
+                    <Text className="text-[36px] leading-[42px] font-strong text-ink tabular-nums">
+                      {data[popup.index]?.[popup.field]}
+                    </Text>
+                    <Text className="text-[13px] text-ink-2">
+                      {data[popup.index]?.[popup.field] === 1 ? "tablet" : "tablets"}
+                    </Text>
                   </View>
                   <Pressable
-                    onPress={() => setPopup(null)}
-                    className="self-stretch py-3.5 rounded-xl bg-pine-wash items-center"
+                    onPress={() => onIncrement(popup.index, popup.field)}
+                    accessibilityLabel="Increase"
+                    className="w-14 h-14 rounded-md border border-rule items-center justify-center"
                   >
-                    <Text className="text-[17px] font-strong text-pine-deep">Done</Text>
+                    <MaterialIcons name="add" size={26} color={C.ink} />
                   </Pressable>
                 </View>
+                <Pressable
+                  onPress={() => setPopup(null)}
+                  className="h-11 rounded-md bg-brand items-center justify-center"
+                >
+                  <Text className="text-[16px] font-strong text-white">Done</Text>
+                </Pressable>
               </>
             )}
           </Pressable>
