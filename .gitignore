@@ -41,3 +41,7 @@ app-example
 # generated native folders
 /ios
 /android
+
+# Gradle output of local Expo modules
+modules/*/android/build/
+modules/*/android/.cxx/

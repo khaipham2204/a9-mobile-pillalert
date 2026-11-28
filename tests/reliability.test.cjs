@@ -28,61 +28,116 @@ function createStore(init) {
   return store;
 }
 
-function notificationFixture(granted = true, channelEnabled = true) {
+function notificationFixture(granted = true, channelEnabled = true, { native = true, alreadyGranted = false, legacyChannel = false } = {}) {
   const events = [], jobs = new Map([['unrelated', { identifier: 'unrelated', content: { data: {} } }]]);
+  const channels = new Set(legacyChannel ? ['dose-reminders'] : []);
+  let permission = alreadyGranted ? 'granted' : 'undetermined';
+  const alarms = { sets: [], current: [] };
   const types = load('components/home/types.ts');
   const notifications = {
     AndroidImportance: { MAX: 5, NONE: 0 }, AndroidNotificationVisibility: { PUBLIC: 1 },
     AndroidAudioUsage: { ALARM: 4 }, AndroidAudioContentType: { SONIFICATION: 4 },
     AndroidNotificationPriority: { MAX: 2 }, SchedulableTriggerInputTypes: { DAILY: 'daily' },
-    deleteNotificationChannelAsync: async () => {},
-    setNotificationChannelAsync: async () => { events.push('channel'); },
-    getNotificationChannelAsync: async () => ({importance:channelEnabled ? 5 : 0}),
-    requestPermissionsAsync: async () => { events.push('permission'); return { status: granted ? 'granted' : 'denied' }; },
+    deleteNotificationChannelAsync: async (id) => { events.push(`delete:${id}`); channels.delete(id); },
+    setNotificationChannelAsync: async (id) => { events.push('channel'); channels.add(id); },
+    getNotificationChannelAsync: async (id) => channels.has(id) ? { importance: channelEnabled ? 5 : 0 } : null,
+    getPermissionsAsync: async () => { events.push('permission-check'); return { status: permission, canAskAgain: true }; },
+    requestPermissionsAsync: async () => { events.push('permission'); permission = granted ? 'granted' : 'denied'; return { status: permission }; },
     getAllScheduledNotificationsAsync: async () => [...jobs.values()],
     scheduleNotificationAsync: async (job) => { await Promise.resolve(); jobs.set(job.identifier, job); return job.identifier; },
     cancelScheduledNotificationAsync: async (id) => { jobs.delete(id); },
     cancelAllScheduledNotificationsAsync: async () => { throw new Error('Must not cancel unrelated alarms'); },
   };
+  const alarmModule = {
+    isAvailable: native,
+    setDailyReminders: async (channelId, reminders) => {
+      await Promise.resolve();
+      alarms.sets.push({ channelId, reminders }); alarms.current = reminders;
+    },
+    getDailyReminders: async () => alarms.current,
+  };
   const helpers = load('components/home/helpers.ts', {
+    '@/modules/pillalert-alarms': alarmModule,
     '@/store/storage': { storage: {} }, './types': types,
     'date-fns': { format() {}, set() {} }, 'expo-battery': {},
     'expo-constants': {}, 'expo-intent-launcher': {}, 'expo-speech': {},
     'expo-notifications': notifications, 'react-native': { Platform: { OS: 'android',Version:33 } },
   });
-  return { helpers, events, jobs };
+  return { helpers, events, jobs, alarms };
 }
+const minuteOf = (alarms, slot) => alarms.current.find((r) => r.id === `pillalert-dose-${slot}`).minute;
 
 test('notification channel exists before Android permission request', async () => {
   const { helpers, events } = notificationFixture();
   assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30']), true);
-  assert.deepEqual(events.slice(0, 2), ['channel','permission']);
+  assert.deepEqual(events.slice(0, 3), ['channel','permission-check','permission']);
+});
+test('an already granted permission never opens the system prompt again', async () => {
+  const { helpers, events } = notificationFixture(true, true, { alreadyGranted: true });
+  for (let i = 0; i < 5; i++) await helpers.syncSlotNotifications([`08:3${i}`,'12:30','18:30']);
+  assert.equal(events.includes('permission'), false);
+});
+test('the legacy channel is deleted once, not on every sync', async () => {
+  const { helpers, events } = notificationFixture(true, true, { legacyChannel: true });
+  for (let i = 0; i < 3; i++) await helpers.syncSlotNotifications(['08:30','12:30','18:30']);
+  assert.equal(events.filter((e) => e === 'delete:dose-reminders').length, 1);
+});
+test('Android reminders are armed as native alarm-clock alarms, not expo jobs', async () => {
+  const { helpers, jobs, alarms } = notificationFixture();
+  jobs.set('pillalert-dose-noon', { identifier: 'pillalert-dose-noon', content: { data: { slotKey: 'noon' } } });
+  assert.equal(await helpers.syncSlotNotifications(['08:30','12:05','18:30']), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(alarms.current.map((r) => [r.id, r.hour, r.minute, r.slotIndex]))),
+    [['pillalert-dose-morning',8,30,0],['pillalert-dose-noon',12,5,1],['pillalert-dose-evening',18,30,2]]);
+  assert.equal(alarms.sets[0].channelId, 'dose-alarm-v2');
+  assert.deepEqual([...jobs.keys()], ['unrelated']);
+  assert.equal(await helpers.countScheduledReminders(), 3);
 });
 test('four overlapping schedule changes leave exactly the latest three reminders', async () => {
-  const { helpers, jobs } = notificationFixture();
+  const { helpers, jobs, alarms } = notificationFixture();
   for (let i=0;i<3;i++) jobs.set(`legacy-${i}`, { identifier:`legacy-${i}`,content:{data:{slotKey:['morning','noon','evening'][i]}} });
   const results = await Promise.all([0,1,2,3].map((i) => helpers.syncSlotNotifications([`08:3${i}`,'12:30','18:30'])));
   assert.equal(results.every(Boolean), true);
-  assert.equal(jobs.size, 4);
-  assert.equal(jobs.get('pillalert-dose-morning').trigger.minute, 33);
+  assert.equal(alarms.current.length, 3);
+  assert.equal(minuteOf(alarms, 'morning'), 33);
   assert.equal(jobs.has('unrelated'), true);
   assert.equal([...jobs.keys()].some((k) => k.startsWith('legacy')), false);
 });
+test('dose times without tablets get no phone reminder', async () => {
+  const { helpers, alarms } = notificationFixture();
+  await helpers.syncSlotNotifications(['08:30','12:30','18:30']);
+  assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30'], [true,false,true]), true);
+  assert.deepEqual([...alarms.current.map((r) => r.id)], ['pillalert-dose-morning','pillalert-dose-evening']);
+  assert.deepEqual([...helpers.activeSlots([{ morning: 0, noon: 2, evening: 0 }])], [false,true,false]);
+  const fallback = notificationFixture(true, true, { native: false });
+  await fallback.helpers.syncSlotNotifications(['08:30','12:30','18:30']);
+  await fallback.helpers.syncSlotNotifications(['08:30','12:30','18:30'], [false,true,true]);
+  assert.equal(fallback.jobs.has('pillalert-dose-morning'), false);
+  assert.equal(fallback.jobs.has('pillalert-dose-noon'), true);
+});
+test('without the native module reminders fall back to expo daily jobs', async () => {
+  const { helpers, jobs, alarms } = notificationFixture(true, true, { native: false });
+  assert.equal(await helpers.syncSlotNotifications(['08:33','12:30','18:30']), true);
+  assert.equal(alarms.sets.length, 0);
+  assert.equal(jobs.get('pillalert-dose-morning').trigger.minute, 33);
+  assert.equal(await helpers.countScheduledReminders(), 3);
+});
 test('permission denial preserves existing jobs and never claims reminders ready', async () => {
-  const { helpers, jobs } = notificationFixture(false);
+  const { helpers, jobs, alarms } = notificationFixture(false);
   assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30']), false);
   assert.equal(jobs.size, 1);
+  assert.equal(alarms.sets.length, 0);
 });
 test('a disabled Android channel is not reported as ready', async () => {
-  const {helpers,jobs}=notificationFixture(true,false);
+  const {helpers,jobs,alarms}=notificationFixture(true,false);
   assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30']),false);
   assert.equal(jobs.size,1);
+  assert.equal(alarms.sets.length, 0);
 });
 test('invalid times cannot replace a valid schedule', async () => {
-  const { helpers, jobs } = notificationFixture();
+  const { helpers, alarms } = notificationFixture();
   await helpers.syncSlotNotifications(['08:30','12:30','18:30']);
   assert.equal(await helpers.syncSlotNotifications(['24:00','12:30','18:30']), false);
-  assert.equal(jobs.get('pillalert-dose-morning').trigger.hour, 8);
+  assert.equal(alarms.current.find((r) => r.id === 'pillalert-dose-morning').hour, 8);
   for (const value of ['99:99','-1:00','08:60','bad']) assert.equal(helpers.timeToMinutes(value), null);
 });
 

@@ -1,8 +1,8 @@
 import { SettingsRow, SettingsSection } from "@/components/settings/SettingsList";
 import { Text } from "@/components/ui/text";
-import { syncSlotNotifications, requestNotificationPermission } from "./helpers";
-import { DOSE_NOTIFICATION_CHANNEL_ID, TIME_FIELDS } from "./types";
-import { useHomeStore } from "@/store/homeStore";
+import { activeSlots, countScheduledReminders, requestNotificationPermission } from "./helpers";
+import { DOSE_NOTIFICATION_CHANNEL_ID } from "./types";
+import { syncRemindersFromStore, useHomeStore } from "@/store/homeStore";
 import Constants from "expo-constants";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
@@ -25,16 +25,16 @@ export function PhoneRemindersSection() {
     running.current = true;
     setBusy(test ? "test" : "check");
     try {
-      if (!(await syncSlotNotifications(useHomeStore.getState().times))) {
+      if (!(await syncRemindersFromStore())) {
         setResult({
           ok: false,
           text: "Reminders are off. Allow notifications for Pill Alert in phone settings, then check again.",
         });
         return;
       }
-      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-      const count = TIME_FIELDS.filter((slot) => scheduled.some((r) => r.identifier === `pillalert-dose-${slot}`)).length;
-      if (count !== TIME_FIELDS.length) throw new Error("Some reminders are missing. Check again.");
+      const expected = activeSlots(useHomeStore.getState().savedData).filter(Boolean).length;
+      const count = await countScheduledReminders();
+      if (count !== expected) throw new Error("Some reminders are missing. Check again.");
       if (test) {
         if (!(await requestNotificationPermission())) throw new Error("Notifications are turned off for Pill Alert.");
         await Notifications.scheduleNotificationAsync({
@@ -44,9 +44,10 @@ export function PhoneRemindersSection() {
       }
       setResult({
         ok: true,
-        text: test
-          ? `All ${count} daily reminders are set. A test notification will arrive in 5 seconds.`
-          : `All ${count} daily reminders are set on this phone.`,
+        text: (count === 0
+          ? "No dose time has tablets yet, so there is nothing to remind."
+          : `All ${count} daily ${count === 1 ? "reminder is" : "reminders are"} set on this phone.`) +
+          (test ? " A test notification will arrive in 5 seconds." : ""),
       });
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : "Couldn't check the reminders." });
