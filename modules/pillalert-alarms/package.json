@@ -1,0 +1,7 @@
+{
+  "name": "pillalert-alarms",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily dose reminders as Android alarm-clock alarms, so OEM power managers cannot batch or delay them.",
+  "main": "index.ts"
+}
