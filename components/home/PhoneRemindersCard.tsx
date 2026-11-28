@@ -1,3 +1,5 @@
+import { SettingsRow, SettingsSection } from "@/components/settings/SettingsList";
+import { Text } from "@/components/ui/text";
 import { syncSlotNotifications, requestNotificationPermission } from "./helpers";
 import { DOSE_NOTIFICATION_CHANNEL_ID, TIME_FIELDS } from "./types";
 import { useHomeStore } from "@/store/homeStore";
@@ -5,39 +7,55 @@ import Constants from "expo-constants";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
 import { useRef, useState } from "react";
-import { Linking, Platform, Pressable, Text, View } from "react-native";
+import { Linking, Platform } from "react-native";
 
-export function PhoneRemindersCard() {
-  const [message, setMessage] = useState("Phone reminders work independently of Bluetooth. Check phone permissions if an alert is missed.");
-  const [busy, setBusy] = useState(false);
+type Result = { ok: boolean; text: string } | null;
+
+/**
+ * Phone-side reminders: diagnostics and shortcuts to the OS settings. Lives in
+ * Settings — day to day the reminders just work and need no attention.
+ */
+export function PhoneRemindersSection() {
+  const [result, setResult] = useState<Result>(null);
+  const [busy, setBusy] = useState<"check" | "test" | null>(null);
   const running = useRef(false);
+
   const check = async (test: boolean) => {
     if (running.current) return;
     running.current = true;
-    setBusy(true);
+    setBusy(test ? "test" : "check");
     try {
       if (!(await syncSlotNotifications(useHomeStore.getState().times))) {
-        setMessage("Phone reminders are not ready. Enable notifications in phone settings, then check again.");
+        setResult({
+          ok: false,
+          text: "Reminders are off. Allow notifications for Pill Alert in phone settings, then check again.",
+        });
         return;
       }
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
       const count = TIME_FIELDS.filter((slot) => scheduled.some((r) => r.identifier === `pillalert-dose-${slot}`)).length;
-      if (count !== TIME_FIELDS.length) throw new Error("Some phone reminders are missing. Please check again.");
+      if (count !== TIME_FIELDS.length) throw new Error("Some reminders are missing. Check again.");
       if (test) {
-        if (!(await requestNotificationPermission())) throw new Error("Phone notification permission is disabled.");
+        if (!(await requestNotificationPermission())) throw new Error("Notifications are turned off for Pill Alert.");
         await Notifications.scheduleNotificationAsync({
           content: { title: "PillAlert test", body: "This is a phone notification test, not a medication confirmation.", sound: "default", data: { kind: "phone-reminder-test" } },
           trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 5, channelId: DOSE_NOTIFICATION_CHANNEL_ID },
         });
       }
-      setMessage(`${count} phone reminders registered. ${test ? "Test notification scheduled in 5 seconds. " : ""}Allow notifications and exact alarms in phone settings; registration alone does not confirm delivery.`);
+      setResult({
+        ok: true,
+        text: test
+          ? `All ${count} daily reminders are set. A test notification will arrive in 5 seconds.`
+          : `All ${count} daily reminders are set on this phone.`,
+      });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Unable to check phone reminders.");
+      setResult({ ok: false, text: err instanceof Error ? err.message : "Couldn't check the reminders." });
     } finally {
       running.current = false;
-      setBusy(false);
+      setBusy(null);
     }
   };
+
   const openAlarmSettings = async () => {
     try {
       if (Platform.OS === "android" && Number(Platform.Version) >= 31) {
@@ -49,15 +67,53 @@ export function PhoneRemindersCard() {
       }
       await Linking.openSettings();
     } catch {
-      await Linking.openSettings().catch(() => setMessage("Open phone Settings > Pill Alert to allow notifications and alarms."));
+      await Linking.openSettings().catch(() =>
+        setResult({ ok: false, text: "Open phone Settings > Pill Alert to allow notifications and alarms." }),
+      );
     }
   };
-  return <View className="my-3 rounded-2xl bg-white p-4">
-    <Text className="text-lg font-bold text-slate-900">Phone reminders</Text>
-    <Text accessibilityLiveRegion="polite" className="my-2 text-sm text-slate-700">{message}</Text>
-    <Pressable disabled={busy} onPress={() => void check(false)}><Text className="py-2 font-bold text-blue-700">{busy ? "Checking…" : "Check phone reminders"}</Text></Pressable>
-    <Pressable disabled={busy} onPress={() => void check(true)}><Text className="py-2 font-bold text-blue-700">Test phone notification</Text></Pressable>
-    <Pressable onPress={() => void Linking.openSettings()}><Text className="py-2 text-blue-700">Notification settings</Text></Pressable>
-    <Pressable onPress={() => void openAlarmSettings()}><Text className="py-2 text-blue-700">Alarm settings</Text></Pressable>
-  </View>;
+
+  return (
+    <SettingsSection
+      title="Reminders on this phone"
+      footer={
+        <Text
+          accessibilityLiveRegion="polite"
+          className={`text-[13px] leading-[19px] ${result ? (result.ok ? "text-pine-deep" : "text-alert") : "text-ink-soft"}`}
+        >
+          {result?.text ??
+            "The phone reminds you even when the pillbox is out of reach. If a reminder doesn't arrive, check that notifications and alarms are allowed."}
+        </Text>
+      }
+    >
+      <SettingsRow
+        first
+        icon="fact-check"
+        label="Check reminders"
+        busy={busy === "check"}
+        disabled={busy !== null}
+        onPress={() => void check(false)}
+      />
+      <SettingsRow
+        icon="notifications-active"
+        label="Send a test notification"
+        busy={busy === "test"}
+        disabled={busy !== null}
+        onPress={() => void check(true)}
+      />
+      <SettingsRow
+        icon="notifications"
+        label="Notification settings"
+        external
+        onPress={() => void Linking.openSettings()}
+      />
+      <SettingsRow
+        icon="alarm"
+        label="Alarms and reminders"
+        detail="Lets reminders ring on time"
+        external
+        onPress={() => void openAlarmSettings()}
+      />
+    </SettingsSection>
+  );
 }
