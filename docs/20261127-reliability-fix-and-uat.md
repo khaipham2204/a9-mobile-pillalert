@@ -90,6 +90,15 @@ Android cần cấu hình permission/channel phù hợp; test bằng APK native 
 
 ## 4. OTA và kết nối
 
+- **Bổ sung 28/11/2026 (firmware `ble_server.py`, cập nhật được qua OTA):** INFO
+  reply được rút gọn `last_error`/`reason` (giữ phần cuối traceback) để luôn
+  ≤ 244 byte = vừa một notify ở MTU 247, giữ nguyên `version`/`state`/`crcs`.
+  Trước đó board vừa rollback có INFO ~455 byte (gộp CRC có thể >512 byte, quá
+  giới hạn giá trị BLE) nên app phải long-read → "Characteristic … read failed".
+  Đã test live trên hộp DS3231 + Realme RMX3370 (Android 13): OTA `ble_server.py`
+  qua app → state ok; INFO với `last_error` 1000 ký tự chạy được ngay lần đầu.
+  Nếu điện thoại không đàm phán được MTU 247 thì vẫn cần read fallback.
+
 - Kết nối đúng hộp PillAlert DS1302, nguồn ổn định, ở gần điện thoại; dùng bản
   app đã có bản sửa. OTA thành công chỉ sau upload/reboot và board xác nhận
   state **ok** đúng version; upload hết byte hoặc HTTP/build thành công không đủ.

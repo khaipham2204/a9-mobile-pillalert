@@ -1,5 +1,6 @@
 import bluetooth
 import struct
+import ujson
 import ota
 
 _IRQ_CENTRAL_CONNECT = 1
@@ -9,6 +10,29 @@ _IRQ_GATTS_WRITE = 3
 # MTU lớn để gửi firmware nhanh hơn (app sẽ xin MTU 247)
 _PREFERRED_MTU = 247
 _CHAR_BUFFER_SIZE = 512
+# Notify chở tối đa MTU - 3 byte. INFO dài hơn buộc app phải ATT long-read,
+# có stack/điện thoại từ chối ("Characteristic ... read failed").
+_NOTIFY_MAX = _PREFERRED_MTU - 3
+
+
+def _fit_info(response):
+    """Rút gọn last_error/reason để INFO vừa 1 notify, giữ nguyên version/state/crcs."""
+    if len(response) <= _NOTIFY_MAX or response[:2] != bytes([ota.OP_INFO, ota.STATUS_OK]):
+        return response
+    try:
+        info = ujson.loads(response[2:])
+    except Exception:
+        return response
+    for key in ("last_error", "reason"):
+        text = info.get(key) or ""
+        while text:
+            over = 2 + len(ujson.dumps(info).encode()) - _NOTIFY_MAX
+            if over <= 0:
+                break
+            # Giữ phần cuối traceback: dòng lỗi thật nằm ở cuối
+            text = text[over + 3:]
+            info[key] = "..." + text if text else None
+    return bytes(response[:2]) + ujson.dumps(info).encode()
 
 
 class BLEServer:
@@ -109,7 +133,9 @@ class BLEServer:
         if response is None:
             return
 
-        # Ghi giá trị đầy đủ để app đọc lại nếu dài hơn MTU, rồi notify
+        response = _fit_info(response)
+
+        # Ghi giá trị (app vẫn đọc lại được nếu MTU nhỏ hơn mong muốn), rồi notify
         self.ble.gatts_write(self.ota_handle, response)
 
         try:
