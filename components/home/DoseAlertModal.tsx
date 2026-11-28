@@ -2,6 +2,7 @@ import { Text } from "@/components/ui/text";
 import { SLOT_THEMES } from "@/constants/slots";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Modal, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { minutesOfDay, timeToMinutes } from "./helpers";
 import { tabletsLabel } from "./today";
 import type { Drug, TimeSlotKey } from "./types";
@@ -32,6 +33,9 @@ export function DoseAlertModal({
   onSkip,
   onSnooze,
 }: DoseAlertModalProps) {
+  // The sheet is drawn edge to edge: without this the bottom row of buttons
+  // sat under the Android navigation bar and could not be tapped.
+  const { bottom } = useSafeAreaInsets();
   if (slotIndex === null) return null;
 
   const slotKey = TIME_FIELDS[slotIndex];
@@ -76,7 +80,7 @@ export function DoseAlertModal({
             </View>
             <View className={`h-1.5 ${theme.stripe}`} />
 
-            <View className="px-6 pt-4 pb-8">
+            <View className="px-6 pt-4" style={{ paddingBottom: bottom + 24 }}>
               {drugs.length === 0 ? (
                 <Text className="text-[17px] text-ink-soft py-2">
                   No tablets are planned for this time.
