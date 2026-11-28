@@ -1,11 +1,10 @@
 import { Text } from "@/components/ui/text";
-import { SLOT_THEMES } from "@/constants/slots";
-import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import { SLOT_NAMES } from "@/constants/design";
 import { Modal, Pressable, View } from "react-native";
 import { minutesOfDay, timeToMinutes } from "./helpers";
 import { tabletsLabel } from "./today";
 import type { Drug, TimeSlotKey } from "./types";
-import { TIME_FIELDS } from "./types";
+import { DOSE_SNOOZE_MINUTES, TIME_FIELDS } from "./types";
 
 type DoseAlertModalProps = {
   visible: boolean;
@@ -35,7 +34,6 @@ export function DoseAlertModal({
   if (slotIndex === null) return null;
 
   const slotKey = TIME_FIELDS[slotIndex];
-  const theme = SLOT_THEMES[slotIndex];
   const drugs = data
     .filter((d) => d[slotKey] > 0)
     .map((d) => ({ name: d.name, qty: d[slotKey] }));
@@ -51,73 +49,63 @@ export function DoseAlertModal({
       animationType="slide"
       onRequestClose={onSnooze}
     >
-      <Pressable
-        onPress={onSnooze}
-        className="flex-1 bg-black/60 justify-end"
-      >
+      <Pressable onPress={onSnooze} className="flex-1 bg-black/45 justify-end">
         <Pressable onPress={(e) => e.stopPropagation()}>
-          <View className="bg-white rounded-t-3xl overflow-hidden">
-            {/* Slot band */}
-            <View className={`${theme.washBg} px-6 pt-6 pb-5`}>
-              <View className="flex-row items-center">
-                <MaterialIcons name={theme.icon} size={24} color={theme.ink} />
-                <Text className={`font-strong text-[17px] ml-2 ${theme.inkText}`}>
-                  {theme.name} dose{scheduledTime ? `, ${scheduledTime}` : ""}
-                </Text>
-              </View>
-              <Text className="font-strong text-[30px] leading-[36px] text-ink mt-2">
-                Time to take your tablets
-              </Text>
-              {lateBy >= 2 && (
-                <Text className="text-[15px] font-strong text-alert mt-1">
-                  {lateBy} min late
-                </Text>
-              )}
-            </View>
-            <View className={`h-1.5 ${theme.stripe}`} />
+          <View className="bg-surface rounded-t-xl px-5 pt-5 pb-8">
+            <Text className="font-strong text-[22px] text-ink">
+              {SLOT_NAMES[slotIndex]} dose
+            </Text>
+            <Text className="text-[15px] text-ink-2 mt-0.5 tabular-nums">
+              Scheduled {scheduledTime ?? ""}
+              {lateBy >= 2 ? (
+                <Text className="text-danger font-medium">{`, ${lateBy} min overdue`}</Text>
+              ) : null}
+            </Text>
 
-            <View className="px-6 pt-4 pb-8">
+            <View className="mt-4 border-t border-rule">
               {drugs.length === 0 ? (
-                <Text className="text-[17px] text-ink-soft py-2">
-                  No tablets are planned for this time.
+                <Text className="text-[15px] text-ink-2 py-3">
+                  No tablets are planned for this dose.
                 </Text>
               ) : (
-                drugs.map((d, i) => (
+                drugs.map((d) => (
                   <View
                     key={d.name}
-                    className={`flex-row items-baseline justify-between py-3 ${i > 0 ? "border-t border-line" : ""}`}
+                    className="flex-row justify-between py-3 border-b border-rule"
                   >
-                    <Text className="text-[19px] text-ink flex-1">{d.name}</Text>
-                    <Text className={`font-strong text-[19px] ${theme.inkText}`}>
+                    <Text className="text-[16px] text-ink">{d.name}</Text>
+                    <Text className="text-[16px] font-medium text-ink tabular-nums">
                       {tabletsLabel(d.qty)}
                     </Text>
                   </View>
                 ))
               )}
+            </View>
 
+            <Pressable
+              onPress={() => onConfirm(slotKey, drugs)}
+              accessibilityRole="button"
+              className="mt-5 bg-brand rounded-md h-12 items-center justify-center"
+            >
+              <Text className="font-strong text-white text-[16px]">Mark as taken</Text>
+            </Pressable>
+            <View className="flex-row gap-3 mt-3">
               <Pressable
-                onPress={() => onConfirm(slotKey, drugs)}
-                className="mt-5 bg-pine rounded-2xl py-4 items-center flex-row justify-center"
+                onPress={onSnooze}
+                accessibilityRole="button"
+                className="flex-1 rounded-md h-12 items-center justify-center border border-rule"
               >
-                <MaterialIcons name="check" size={24} color="#FFFFFF" />
-                <Text className="font-strong text-white text-[19px] ml-2">
-                  I took them
+                <Text className="font-medium text-ink text-[15px]">
+                  Snooze {DOSE_SNOOZE_MINUTES} min
                 </Text>
               </Pressable>
-              <View className="flex-row gap-3 mt-3">
-                <Pressable
-                  onPress={onSnooze}
-                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
-                >
-                  <Text className="font-strong text-ink text-[17px]">Remind me later</Text>
-                </Pressable>
-                <Pressable
-                  onPress={onSkip}
-                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
-                >
-                  <Text className="font-strong text-ink-soft text-[17px]">Skip this dose</Text>
-                </Pressable>
-              </View>
+              <Pressable
+                onPress={onSkip}
+                accessibilityRole="button"
+                className="flex-1 rounded-md h-12 items-center justify-center border border-rule"
+              >
+                <Text className="font-medium text-ink text-[15px]">Skip dose</Text>
+              </Pressable>
             </View>
           </View>
         </Pressable>

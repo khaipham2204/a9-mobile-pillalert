@@ -1,6 +1,6 @@
+import { Panel } from "@/components/layout/Chrome";
 import { Text } from "@/components/ui/text";
-import { INK_FAINT, INK_SOFT, PINE, SLOT_THEMES } from "@/constants/slots";
-import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import { SLOT_NAMES } from "@/constants/design";
 import { Pressable, View } from "react-native";
 import {
   formatCountdown,
@@ -10,19 +10,6 @@ import {
   type SlotSummary,
 } from "./today";
 
-const ALERT = "#B4372E";
-
-const STATUS: Record<
-  SlotStatus,
-  { label: string; icon: keyof typeof MaterialIcons.glyphMap; color: string }
-> = {
-  taken: { label: "Taken", icon: "check-circle", color: PINE },
-  skipped: { label: "Skipped", icon: "remove-circle-outline", color: INK_SOFT },
-  due: { label: "Due now", icon: "notifications-active", color: ALERT },
-  missed: { label: "Missed", icon: "error-outline", color: ALERT },
-  upcoming: { label: "Later", icon: "schedule", color: INK_FAINT },
-};
-
 type Props = {
   day: SlotSummary[];
   now: Date;
@@ -30,143 +17,136 @@ type Props = {
   onEditPlan: () => void;
 };
 
-/** Three tiles, one per dose time — the lids of the pillbox. */
-function DayStrip({ day, onOpenDose }: Pick<Props, "day" | "onOpenDose">) {
-  return (
-    <View className="flex-row gap-2 mb-4">
-      {day.map((slot) => {
-        const theme = SLOT_THEMES[slot.index];
-        const empty = slot.pills.length === 0;
-        const st = STATUS[slot.status];
-        const actionable = !empty && slot.status === "due";
-        return (
-          <Pressable
-            key={slot.index}
-            disabled={!actionable}
-            onPress={() => onOpenDose(slot.index)}
-            accessibilityRole={actionable ? "button" : undefined}
-            accessibilityLabel={`${theme.name} ${slot.time}, ${empty ? "no pills" : st.label}`}
-            className="flex-1 bg-white rounded-2xl overflow-hidden border border-line"
-          >
-            <View className={`h-2 ${theme.stripe}`} />
-            <View className="px-3 pt-2 pb-3">
-              <Text className={`font-strong text-[15px] ${theme.inkText}`}>
-                {theme.name}
-              </Text>
-              <Text className="font-strong text-[21px] text-ink mt-0.5">
-                {slot.time}
-              </Text>
-              <View className="flex-row items-center mt-1.5">
-                {empty ? (
-                  <Text className="text-[13px] text-ink-faint">No pills</Text>
-                ) : (
-                  <>
-                    <MaterialIcons name={st.icon} size={16} color={st.color} />
-                    <Text
-                      className="text-[13px] font-strong ml-1"
-                      style={{ color: st.color }}
-                    >
-                      {st.label}
-                    </Text>
-                  </>
-                )}
-              </View>
-            </View>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
+const STATUS_TEXT: Record<SlotStatus, { label: string; className: string }> = {
+  taken: { label: "Taken", className: "text-ok font-medium" },
+  skipped: { label: "Skipped", className: "text-ink-2" },
+  due: { label: "Due now", className: "text-danger font-strong" },
+  missed: { label: "Missed", className: "text-danger font-medium" },
+  upcoming: { label: "Scheduled", className: "text-ink-3" },
+};
+
+const totalTablets = (s: SlotSummary) => s.pills.reduce((n, p) => n + p.qty, 0);
 
 function NextDose({ day, now, onOpenDose, onEditPlan }: Props) {
   const next = pickNextDose(day);
 
   if (!next) {
     return (
-      <View className="bg-white rounded-2xl border border-line p-5 mb-6">
-        <Text className="font-strong text-[21px] text-ink">
-          No tablets in the plan yet
-        </Text>
-        <Text className="text-[15px] text-ink-soft mt-1 leading-6">
-          Add how many tablets go in each compartment, and PillAlert will
-          remind you at each dose time.
-        </Text>
-        <Pressable
-          onPress={onEditPlan}
-          className="mt-4 self-start bg-pine rounded-xl px-5 py-3"
-        >
-          <Text className="font-strong text-white text-[17px]">Set up plan</Text>
-        </Pressable>
-      </View>
+      <Panel>
+        <View className="p-4">
+          <Text className="font-strong text-[16px] text-ink">No medication scheduled</Text>
+          <Text className="text-[15px] leading-[22px] text-ink-2 mt-1">
+            Enter the number of tablets for each compartment and dose time to
+            start reminders.
+          </Text>
+          <Pressable
+            onPress={onEditPlan}
+            accessibilityRole="button"
+            className="mt-3 self-start border border-brand rounded-md px-4 h-10 justify-center"
+          >
+            <Text className="font-medium text-[15px] text-brand">Set up plan</Text>
+          </Pressable>
+        </View>
+      </Panel>
     );
   }
 
   const { slot, tomorrow } = next;
-  const theme = SLOT_THEMES[slot.index];
   const due = slot.status === "due";
-  const lateMin = due && slot.minutes !== null
-    ? now.getHours() * 60 + now.getMinutes() - slot.minutes
-    : 0;
-  const headline = due
-    ? lateMin >= 2 ? `${lateMin} min late` : "Take it now"
-    : formatCountdown(slot.minutes!, tomorrow, now);
+  const overdue =
+    due && slot.minutes !== null
+      ? now.getHours() * 60 + now.getMinutes() - slot.minutes
+      : 0;
+  const when = due
+    ? overdue >= 2 ? `${overdue} min overdue` : "Due now"
+    : `${tomorrow ? "Tomorrow, " : ""}${formatCountdown(slot.minutes!, tomorrow, now)}`;
 
-  // Same build as the day-strip tiles: the lid colour runs across the top.
   return (
-    <View className={`rounded-2xl mb-6 overflow-hidden ${theme.washBg}`}>
-      <View className={`h-2 ${theme.stripe}`} />
-      <View className="p-5">
-        <View className="flex-row items-center">
-          <MaterialIcons name={theme.icon} size={20} color={theme.ink} />
-          <Text className={`font-strong text-[15px] ml-2 ${theme.inkText}`}>
-            {tomorrow ? "Tomorrow" : "Next"}: {theme.name.toLowerCase()} dose at{" "}
+    <Panel>
+      <View className="px-4 pt-3.5 pb-4">
+        <Text className="text-[13px] font-medium text-ink-2">Next dose</Text>
+        <View className="flex-row items-baseline mt-1">
+          <Text className="font-strong text-[32px] leading-[38px] text-ink tabular-nums">
             {slot.time}
           </Text>
+          <Text className="text-[17px] text-ink ml-3">{SLOT_NAMES[slot.index]}</Text>
+          <Text
+            className={`ml-auto text-[15px] ${due ? "text-danger font-strong" : "text-ink-2"}`}
+          >
+            {when}
+          </Text>
         </View>
-        <Text
-          accessibilityLabel={`Next dose: ${theme.name} at ${slot.time}, ${headline}`}
-          className={`font-strong text-[34px] leading-[40px] mt-1 ${due ? "text-alert" : "text-ink"}`}
-        >
-          {headline.charAt(0).toUpperCase() + headline.slice(1)}
-        </Text>
-
-        <View className="mt-3 pt-2 border-t border-line">
-          {slot.pills.map((p) => (
+        <View className="mt-3 border-t border-rule">
+          {slot.pills.map((p, i) => (
             <View
               key={p.name}
-              className="flex-row items-baseline justify-between py-1"
+              className={`flex-row justify-between pt-2.5 ${i < slot.pills.length - 1 ? "pb-2.5 border-b border-rule" : ""}`}
             >
-              <Text className="text-[17px] text-ink flex-1">{p.name}</Text>
-              <Text className={`font-strong text-[17px] ${theme.inkText}`}>
+              <Text className="text-[15px] text-ink">{p.name}</Text>
+              <Text className="text-[15px] font-medium text-ink tabular-nums">
                 {tabletsLabel(p.qty)}
               </Text>
             </View>
           ))}
         </View>
-
         {due && (
           <Pressable
             onPress={() => onOpenDose(slot.index)}
-            className="mt-4 bg-pine rounded-xl py-3.5 items-center"
+            accessibilityRole="button"
+            className="mt-4 bg-brand rounded-md h-12 items-center justify-center"
           >
-            <Text className="font-strong text-white text-[17px]">
-              Record this dose
-            </Text>
+            <Text className="font-strong text-white text-[16px]">Record dose</Text>
           </Pressable>
         )}
       </View>
-    </View>
+    </Panel>
+  );
+}
+
+/** Medication-administration-record style list of today's three doses. */
+function TodaySchedule({ day, onOpenDose }: Pick<Props, "day" | "onOpenDose">) {
+  return (
+    <Panel title="Today's schedule">
+      <View className="flex-row px-4 py-2 border-b border-rule">
+        <Text className="w-16 text-[13px] text-ink-3">Time</Text>
+        <Text className="flex-1 text-[13px] text-ink-3">Dose</Text>
+        <Text className="w-20 text-[13px] text-ink-3 text-right">Tablets</Text>
+        <Text className="w-24 text-[13px] text-ink-3 text-right">Status</Text>
+      </View>
+      {day.map((slot, i) => {
+        const count = totalTablets(slot);
+        const st = STATUS_TEXT[slot.status];
+        const actionable = count > 0 && slot.status === "due";
+        return (
+          <Pressable
+            key={slot.index}
+            disabled={!actionable}
+            onPress={() => onOpenDose(slot.index)}
+            accessibilityRole={actionable ? "button" : undefined}
+            className={`flex-row items-center px-4 h-12 ${i < day.length - 1 ? "border-b border-rule" : ""}`}
+          >
+            <Text className="w-16 text-[15px] font-medium text-ink tabular-nums">
+              {slot.time}
+            </Text>
+            <Text className="flex-1 text-[15px] text-ink">{SLOT_NAMES[slot.index]}</Text>
+            <Text className="w-20 text-[15px] text-ink text-right tabular-nums">
+              {count > 0 ? count : "–"}
+            </Text>
+            <Text className={`w-24 text-[14px] text-right ${count > 0 ? st.className : "text-ink-3"}`}>
+              {count > 0 ? st.label : "None"}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </Panel>
   );
 }
 
 export function TodayOverview(props: Props) {
-  // With nothing planned the strip would only repeat the times in the table
-  const planned = props.day.some((s) => s.pills.length > 0);
   return (
     <>
-      {planned && <DayStrip day={props.day} onOpenDose={props.onOpenDose} />}
       <NextDose {...props} />
+      <TodaySchedule day={props.day} onOpenDose={props.onOpenDose} />
     </>
   );
 }

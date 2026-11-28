@@ -1,5 +1,6 @@
+import { Panel } from "@/components/layout/Chrome";
 import { Text } from "@/components/ui/text";
-import { SLOT_THEMES } from "@/constants/slots";
+import { SLOT_NAMES } from "@/constants/design";
 import { format, isToday, isYesterday } from "date-fns";
 import { View } from "react-native";
 import { tabletsLabel } from "./today";
@@ -11,46 +12,38 @@ type DoseHistoryProps = {
 };
 
 const dayLabel = (d: Date) =>
-  isToday(d) ? "Today" : isYesterday(d) ? "Yesterday" : format(d, "EEE d MMM");
+  isToday(d) ? "Today" : isYesterday(d) ? "Yesterday" : format(d, "d MMM yyyy");
 
-/** Last few confirmed doses. Clearing lives in Settings, away from daily use. */
+/** Last recorded doses. Clearing lives in Settings, away from daily use. */
 export function DoseHistory({ history }: DoseHistoryProps) {
   if (history.length === 0) return null;
 
   return (
-    <View className="mt-8">
-      <Text className="font-strong text-[21px] text-ink mb-2">Recently taken</Text>
-      <View className="bg-white rounded-2xl border border-line px-4">
-        {history.slice(0, 5).map((record, i) => {
-          const d = new Date(record.takenAt);
-          const theme = SLOT_THEMES[TIME_FIELDS.indexOf(record.slotKey)] ?? SLOT_THEMES[0];
-          return (
-            <View
-              key={record.takenAt + i}
-              className={`flex-row py-3.5 ${i > 0 ? "border-t border-line" : ""}`}
-            >
-              <View className={`w-1.5 rounded-full mr-3 ${theme.stripe}`} />
-              <View className="flex-1">
-                <View className="flex-row justify-between">
-                  <Text className="text-[17px] font-strong text-ink">
-                    {theme.name}
-                  </Text>
-                  <Text className="text-[15px] text-ink-soft">
-                    {dayLabel(d)}, {format(d, "HH:mm")}
-                  </Text>
-                </View>
-                <Text className="text-[15px] text-ink-soft mt-0.5">
-                  {record.drugs.length === 0
-                    ? "No tablets were scheduled"
-                    : record.drugs
-                        .map((x) => `${x.name}: ${tabletsLabel(x.qty)}`)
-                        .join(", ")}
-                </Text>
-              </View>
+    <Panel title="Recent activity">
+      {history.slice(0, 5).map((record, i, list) => {
+        const d = new Date(record.takenAt);
+        const slot = SLOT_NAMES[TIME_FIELDS.indexOf(record.slotKey)] ?? record.slotKey;
+        return (
+          <View
+            key={record.takenAt + i}
+            className={`px-4 py-3 ${i < list.length - 1 ? "border-b border-rule" : ""}`}
+          >
+            <View className="flex-row justify-between">
+              <Text className="text-[15px] text-ink">
+                {slot} dose <Text className="text-ok font-medium">taken</Text>
+              </Text>
+              <Text className="text-[14px] text-ink-2 tabular-nums">
+                {dayLabel(d)}, {format(d, "HH:mm")}
+              </Text>
             </View>
-          );
-        })}
-      </View>
-    </View>
+            <Text className="text-[14px] text-ink-2 mt-0.5">
+              {record.drugs.length === 0
+                ? "No tablets were scheduled"
+                : record.drugs.map((x) => `${x.name}: ${tabletsLabel(x.qty)}`).join("; ")}
+            </Text>
+          </View>
+        );
+      })}
+    </Panel>
   );
 }
