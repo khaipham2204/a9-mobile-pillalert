@@ -27,10 +27,15 @@ export default function CameraScreen({ navigation, route }: Props) {
   const takePhoto = async () => {
     if (!cameraRef.current) return;
     const photo = await cameraRef.current.takePhoto();
-    navigation.navigate("Tabs", {
-      screen: "Home",
-      params: { photoPath: `file://${photo.path}`, timeSlot },
-    });
+    // `pop`: back to the existing Tabs, not a second Home on top of it.
+    navigation.navigate(
+      "Tabs",
+      {
+        screen: "Home",
+        params: { photoPath: `file://${photo.path}`, timeSlot },
+      },
+      { pop: true },
+    );
   };
 
   if (!hasPermission) {

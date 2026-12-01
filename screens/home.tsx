@@ -14,7 +14,10 @@ import { TodayOverview } from "@/components/home/TodayOverview";
 import { startMinuteTicker, summarizeDay, useNow } from "@/components/home/today";
 import { ReminderHealthBanner } from "@/components/home/ReminderHealthBanner";
 import { UndoSnackbar } from "@/components/home/UndoSnackbar";
-import { normalizeNotificationTime } from "@/components/home/reminderLogic";
+import {
+  normalizeNotificationTime,
+  occurrenceDayFor,
+} from "@/components/home/reminderLogic";
 import {
   addReminderListener,
   addReminderTapListener,
@@ -23,6 +26,7 @@ import {
 import {
   requestBatteryOptimizationExemption,
   setupNotificationHandler,
+  timeToMinutes,
   todayKey,
 } from "@/components/home/helpers";
 import {
@@ -84,6 +88,7 @@ export default function HomeScreen() {
     previewUri,
     editingTimeIndex,
     doseAlertIndex,
+    doseAlertDate,
     labelPicker,
     noteModal,
     bluetoothRequiredPromptVisible,
@@ -138,6 +143,9 @@ export default function HomeScreen() {
 
   // ── Notification → modal ──────────────────────────────────────────────────
   // Two paths, because a notification can reach us in two different ways.
+  // Every path hands the store the DAY of the dose it is about: a reminder for
+  // the 23:58 dose handled after midnight is yesterday's dose, and answering it
+  // must not mark (and silence) tonight's.
 
   // 1. Tapped. The hook also covers the cold-start case the plain listener
   //    misses: when the app was killed, the tap is delivered before any
@@ -154,30 +162,39 @@ export default function HomeScreen() {
       firedAt !== null ? (Date.now() - firedAt) / 60_000 : Infinity;
     if (ageMinutes > DOSE_CATCH_UP_MINUTES) return;
 
-    const slotIndex = lastResponse.notification.request.content.data
-      ?.slotIndex as number | undefined;
-    if (slotIndex !== undefined) openDoseAlert(slotIndex);
+    const data = lastResponse.notification.request.content.data;
+    const slotIndex = data?.slotIndex as number | undefined;
+    if (slotIndex === undefined) return;
+    // Snooze notifications carry their day; daily ones belong to the dose
+    // that was due when they fired.
+    const time = useHomeStore.getState().times[slotIndex] ?? "";
+    const day =
+      typeof data?.day === "string"
+        ? data.day
+        : occurrenceDayFor(timeToMinutes(time), firedAt ?? Date.now());
+    openDoseAlert(slotIndex, day);
   }, [lastResponse, openDoseAlert]);
 
   // 2a. Android: reminders are alarm-clock alarms posted by the native
   //     module, which pings us when one fires while the app is alive.
   useEffect(() => {
-    const sub = addReminderListener(({ slotIndex }) => {
-      if (slotIndex >= 0) openDoseAlert(slotIndex);
+    const sub = addReminderListener(({ slotIndex, day }) => {
+      // `day` is missing on older native builds: the store then uses the
+      // slot's latest dose.
+      if (slotIndex >= 0) openDoseAlert(slotIndex, day || undefined);
     });
     return () => sub.remove();
   }, [openDoseAlert]);
 
-  // 1b. Android: a native reminder notification was tapped. Its slot comes
-  //     from the launch intent (cold start) or onNewIntent (running), read
-  //     once. A tap on yesterday's notification is ignored: answering it
-  //     would wrongly mark today's dose.
+  // 1b. Android: a native reminder notification was tapped. Its slot and day
+  //     come from the launch intent (cold start) or onNewIntent (running),
+  //     read once. A tap on yesterday's notification opens YESTERDAY's dose
+  //     (still within the catch-up window, else the store ignores it) — so
+  //     answering it never marks today's dose.
   const consumeTap = useCallback(() => {
     consumeTappedReminder()
       .then((tap) => {
-        if (tap && tap.slotIndex >= 0 && (!tap.day || tap.day === todayKey())) {
-          openDoseAlert(tap.slotIndex);
-        }
+        if (tap && tap.slotIndex >= 0) openDoseAlert(tap.slotIndex, tap.day || undefined);
       })
       .catch(() => {});
   }, [openDoseAlert]);
@@ -193,10 +210,10 @@ export default function HomeScreen() {
   useEffect(() => {
     const sub = Notifications.addNotificationReceivedListener(
       (notification) => {
-        const slotIndex = notification.request.content.data?.slotIndex as
-          | number
-          | undefined;
-        if (slotIndex !== undefined) openDoseAlert(slotIndex);
+        const data = notification.request.content.data;
+        const slotIndex = data?.slotIndex as number | undefined;
+        const day = typeof data?.day === "string" ? data.day : undefined;
+        if (slotIndex !== undefined) openDoseAlert(slotIndex, day);
       },
     );
     return () => sub.remove();
@@ -337,7 +354,8 @@ export default function HomeScreen() {
           <TodayOverview
             day={day}
             now={now}
-            onOpenDose={openDoseAlert}
+            // The Today cards are today's doses.
+            onOpenDose={(i) => openDoseAlert(i, todayKey())}
             onEditPlan={() => {
               if (editLocked) return;
               setEditing(true);
@@ -522,6 +540,8 @@ export default function HomeScreen() {
         scheduledTime={
           doseAlertIndex !== null ? times[doseAlertIndex] : undefined
         }
+        scheduledDate={doseAlertDate}
+        now={now}
         onConfirm={handleDoseConfirm}
         onSkip={handleDoseSkip}
         onSnooze={snoozeDoseAlert}

@@ -80,6 +80,5 @@ test('countdown wording', () => {
   assert.equal(today.tabletsLabel(3), '3 tablets');
 });
 
-// Reminder tests live in their own files; the npm script runs this one.
-require('./reminders-logic.test.cjs');
-require('./reminders-home-store.test.cjs');
+// Reminder tests live in their own files (reminders-*.test.cjs); `npm run
+// test:reliability` runs every tests/*.test.cjs file.

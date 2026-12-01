@@ -51,38 +51,95 @@ test('answered and snoozed slots are not due', () => {
 
 test('a new day starts with a clean answer sheet', () => {
   const old = { date: '2026-11-27', resolved: { 0: 'taken' } };
-  assert.deepEqual(plain(logic.rollOverDay(old, '2026-11-28')), { date: '2026-11-28', resolved: {} });
-  assert.equal(logic.rollOverDay(old, '2026-11-27'), old);
+  assert.deepEqual(plain(logic.rollSheets(old, null, '2026-11-28').today), { date: '2026-11-28', resolved: {} });
+  assert.equal(logic.rollSheets(old, null, '2026-11-27').today, old);
 });
 
-test('an answer is recorded for the day the alert opened, not the day it was given', () => {
-  const sheet = { date: '2026-11-28', resolved: {} };
+test('an answer is recorded on the sheet of the dose\'s own day, never the next day', () => {
+  const sheets = { today: { date: '2026-11-28', resolved: {} }, prev: null };
   // Opened on the 28th, answered on the 28th.
-  assert.deepEqual(plain(logic.resolveSlotForDate(sheet, 2, 'taken', '2026-11-28', '2026-11-28')),
-    { date: '2026-11-28', resolved: { 2: 'taken' } });
-  // Opened on the 28th at 23:50, answered at 00:10 on the 29th: tonight's
-  // evening dose (29th) must stay unanswered.
-  assert.deepEqual(plain(logic.resolveSlotForDate(sheet, 2, 'taken', '2026-11-28', '2026-11-29')),
-    { date: '2026-11-29', resolved: {} });
+  assert.deepEqual(plain(logic.answerDose(sheets, 2, 'taken', '2026-11-28')),
+    { today: { date: '2026-11-28', resolved: { 2: 'taken' } }, prev: null });
+  // Opened on the 28th at 23:50, answered at 00:10 on the 29th: it goes on
+  // the 28th's sheet, tonight's evening dose (29th) stays unanswered.
+  const after = logic.rollSheets(sheets.today, null, '2026-11-29');
+  assert.deepEqual(plain(after), { today: { date: '2026-11-29', resolved: {} }, prev: { date: '2026-11-28', resolved: {} } });
+  const answered = logic.answerDose(after, 2, 'taken', '2026-11-28');
+  assert.deepEqual(plain(answered.today), { date: '2026-11-29', resolved: {} });
+  assert.deepEqual(plain(answered.prev), { date: '2026-11-28', resolved: { 2: 'taken' } });
+  assert.equal(logic.isAnswered(answered, 2, '2026-11-28'), true);
+  assert.equal(logic.isAnswered(answered, 2, '2026-11-29'), false);
+  // Older than yesterday: no sheet, nothing changes.
+  assert.equal(logic.answerDose(after, 2, 'taken', '2026-11-27'), after);
 });
 
-test('undo removes only an answer that is still on the sheet', () => {
+test('the day roll keeps yesterday\'s sheet only', () => {
+  const d27 = { date: '2026-11-27', resolved: { 0: 'taken' } };
+  const d28 = { date: '2026-11-28', resolved: { 1: 'skipped' } };
+  assert.deepEqual(plain(logic.rollSheets(d28, d27, '2026-11-29')), { today: { date: '2026-11-29', resolved: {} }, prev: d28 });
+  assert.deepEqual(plain(logic.rollSheets(d27, null, '2026-11-29')), { today: { date: '2026-11-29', resolved: {} }, prev: null });
+  const same = logic.rollSheets(d28, d27, '2026-11-28');
+  assert.equal(same.today, d28);
+  assert.equal(same.prev, d27);
+  // Restart after midnight: the persisted "today" sheet is yesterday's.
+  assert.equal(logic.rollSheets({ date: '2026-11-29', resolved: {} }, d28, '2026-11-29').prev, d28);
+  assert.equal(logic.rollSheets({ date: '2026-11-30', resolved: {} }, d28, '2026-11-30').prev, null);
+});
+
+test('undo removes only an answer that is still on its day\'s sheet', () => {
   const sheet = { date: '2026-11-28', resolved: { 0: 'taken', 1: 'skipped' } };
-  assert.deepEqual(plain(logic.unresolveSlot(sheet, 1, '2026-11-28')), { date: '2026-11-28', resolved: { 0: 'taken' } });
-  assert.equal(logic.unresolveSlot(sheet, 1, '2026-11-27'), sheet);
+  const prev = { date: '2026-11-27', resolved: { 2: 'taken' } };
+  const sheets = { today: sheet, prev };
+  assert.deepEqual(plain(logic.answerDose(sheets, 1, null, '2026-11-28').today), { date: '2026-11-28', resolved: { 0: 'taken' } });
+  assert.deepEqual(plain(logic.answerDose(sheets, 2, null, '2026-11-27')), { today: sheet, prev: { date: '2026-11-27', resolved: {} } });
+  assert.equal(logic.answerDose(sheets, 1, null, '2026-11-26'), sheets);
   assert.deepEqual([...logic.resolvedSlotList(sheet)], [0, 1]);
+});
+
+// ─── Which day a reminder belongs to ─────────────────────────────────────────
+
+test('calendar day helpers', () => {
+  assert.equal(logic.dayKeyOf(at(0, 0, 0, 2)), '2026-11-02');
+  assert.equal(logic.previousDay('2026-12-02'), '2026-12-01');
+  assert.equal(logic.previousDay('2026-12-01'), '2026-11-30');
+  assert.equal(logic.previousDay('2027-01-01'), '2026-12-31');
+  assert.equal(logic.minutesSinceOccurrence('2026-11-28', 23 * 60 + 58, at(0, 8, 0, 29)), 10);
+  assert.equal(logic.minutesSinceOccurrence('2026-11-28', 8 * 60, at(7, 30)), -30);
+});
+
+test('a reminder firing after midnight is for yesterday\'s dose of that time', () => {
+  const evening = 23 * 60 + 58;
+  // Re-notify of the 23:58 dose at 00:08 → the 28th, not the 29th.
+  assert.equal(logic.occurrenceDayFor(evening, at(0, 8, 0, 29)), '2026-11-28');
+  assert.equal(logic.occurrenceDayFor(evening, at(23, 58, 0, 28)), '2026-11-28');
+  // Delivered a moment before the minute: still that dose.
+  assert.equal(logic.occurrenceDayFor(8 * 60 + 30, at(8, 29, 59, 28) + 500), '2026-11-28');
+  assert.equal(logic.occurrenceDayFor(8 * 60 + 30, at(8, 0, 0, 28)), '2026-11-27');
+  assert.equal(logic.occurrenceDayFor(null, at(9, 0, 0, 28)), '2026-11-28');
+});
+
+test('yesterday\'s dose can be asked about only within the catch-up window', () => {
+  const evening = 23 * 60 + 58;
+  assert.equal(logic.canAskFor('2026-11-29', '2026-11-29', evening, at(0, 8, 0, 29), 180), true);
+  assert.equal(logic.canAskFor('2026-11-28', '2026-11-29', evening, at(0, 8, 0, 29), 180), true);
+  assert.equal(logic.canAskFor('2026-11-28', '2026-11-29', evening, at(3, 0, 0, 29), 180), false); // 182 min
+  assert.equal(logic.canAskFor('2026-11-28', '2026-11-29', 8 * 60, at(9, 0, 0, 29), 180), false); // 25 h
+  assert.equal(logic.canAskFor('2026-11-27', '2026-11-29', evening, at(0, 8, 0, 29), 180), false);
+  assert.equal(logic.canAskFor('2026-11-28', '2026-11-29', null, at(0, 8, 0, 29), 180), false);
 });
 
 // ─── Pending queue ───────────────────────────────────────────────────────────
 
-test('pending alerts queue once each, in order, skipping ones no longer askable', () => {
+test('pending alerts queue once per dose (slot AND day), in order, skipping ones no longer askable', () => {
   let q = [];
-  for (const s of [2, 0, 2]) q = logic.enqueuePending(q, s);
-  assert.deepEqual([...q], [2, 0]);
-  const r = logic.takePending(q, (s) => s !== 2);
-  assert.equal(r.slot, 0);
-  assert.deepEqual([...r.rest], []);
-  assert.equal(logic.takePending([], () => true).slot, null);
+  const a = (slot, date = '2026-11-28') => ({ slot, date });
+  for (const p of [a(2), a(0), a(2), a(0, '2026-11-27')]) q = logic.enqueuePending(q, p);
+  assert.deepEqual(plain(q), [a(2), a(0), a(0, '2026-11-27')]);
+  const r = logic.takePending(q, (p) => p.slot !== 2);
+  assert.deepEqual(plain(r.next), a(0));
+  assert.deepEqual(plain(r.rest), [a(0, '2026-11-27')]);
+  assert.equal(logic.takePending([], () => true).next, null);
+  assert.deepEqual(plain(logic.dropPending(q, a(0))), [a(2), a(0, '2026-11-27')]);
 });
 
 // ─── Draft times ─────────────────────────────────────────────────────────────
@@ -170,6 +227,40 @@ test('snooze / re-notify only fire for the occurrence they were armed for', () =
   assert.equal(sched.followUpIsCurrent({ hour: 23, minute: 30, now: at(23, 35, 0, 29), occurrence: occ }), false); // next day
   assert.equal(sched.MAX_RENOTIFY, 3);
   assert.equal(sched.RENOTIFY_MS, 10 * 60 * 1000);
+});
+
+test('a re-notify after midnight belongs to yesterday\'s dose; yesterday\'s answer stops it', () => {
+  // Evening 23:58 on the 28th, answered at 00:00:41 on the 29th; then the app
+  // pushes the 29th's (empty) sheet. The 00:08 re-notify must stay silent.
+  let book = {};
+  book = sched.setResolvedDay(book, '2026-11-28', [2]);
+  book = sched.setResolvedDay(book, '2026-11-29', []);
+  const isResolved = (day) => sched.isResolvedOn(book, 2, day);
+  const followUp = sched.decideFollowUp({ hour: 23, minute: 58, now: at(0, 8, 0, 29), occurrence: '2026-11-28@23:58', isResolved });
+  assert.deepEqual(plain(followUp), { post: false, day: '2026-11-28' });
+  // Tonight's evening dose (29th) is NOT answered: it still rings.
+  const tonight = sched.decideDailyFire({ hour: 23, minute: 58, now: at(23, 58, 0, 29), lastFired: '2026-11-28@23:58', isResolved });
+  assert.equal(tonight.post, true);
+  assert.equal(tonight.key, '2026-11-29@23:58');
+  // Unanswered: the re-notify posts, as yesterday's dose.
+  assert.deepEqual(plain(sched.decideFollowUp({ hour: 23, minute: 58, now: at(0, 8, 0, 29), occurrence: '2026-11-28@23:58', isResolved: () => false })),
+    { post: true, day: '2026-11-28' });
+});
+
+test('answers are kept per day (newest three) and cancel only that day\'s reminder', () => {
+  let book = {};
+  for (const d of ['2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29']) book = sched.setResolvedDay(book, d, [0]);
+  assert.deepEqual(Object.keys(book).sort(), ['2026-11-27', '2026-11-28', '2026-11-29']);
+  book = sched.setResolvedDay(book, '2026-11-29', [2, 1]);
+  assert.deepEqual(plain(book['2026-11-29']), [1, 2]);
+  assert.equal(sched.isResolvedOn(book, 0, '2026-11-28'), true);
+  assert.equal(sched.isResolvedOn(book, 0, '2026-11-29'), false);
+  // Yesterday's answer: yesterday's follow-up / notification goes, today's stays.
+  assert.equal(sched.cancelsForDay('2026-11-28', '2026-11-29', '2026-11-28'), true);
+  assert.equal(sched.cancelsForDay('2026-11-29', '2026-11-29', '2026-11-28'), false);
+  // Armed / posted by an older build (no day recorded): the slot's latest dose.
+  assert.equal(sched.cancelsForDay(null, '2026-11-28', '2026-11-28'), true);
+  assert.equal(sched.cancelsForDay(null, '2026-11-29', '2026-11-28'), false);
 });
 
 // ─── startMinuteTicker (today.ts) ────────────────────────────────────────────

@@ -7,7 +7,7 @@ import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
 import * as Speech from "expo-speech";
 import { Linking, Platform } from "react-native";
-import type { ReminderHealth } from "./reminderLogic";
+import { occurrenceDayFor, previousDay, type ReminderHealth } from "./reminderLogic";
 import {
   DEFAULT_TIMES,
   DOSE_NOTIFICATION_CHANNEL_ID,
@@ -22,6 +22,7 @@ import {
   STORAGE_KEY_NOTES,
   STORAGE_KEY_PHOTOS,
   STORAGE_KEY_SLOT_STATE,
+  STORAGE_KEY_SLOT_STATE_PREV,
   STORAGE_KEY_TIME,
   TIME_FIELDS,
   TIME_ICONS,
@@ -100,6 +101,23 @@ export const loadSlotState = (): SlotDayState => {
     }
   } catch {}
   return { date: today, resolved: {} };
+};
+
+/**
+ * Yesterday's answer sheet, or null. After a restart past midnight the last
+ * saved "today" sheet IS yesterday's — it still guards yesterday's late doses.
+ */
+export const loadPrevSlotState = (): SlotDayState | null => {
+  const yesterday = previousDay(todayKey());
+  for (const key of [STORAGE_KEY_SLOT_STATE, STORAGE_KEY_SLOT_STATE_PREV]) {
+    try {
+      const json = storage.getString(key);
+      if (!json) continue;
+      const parsed = JSON.parse(json) as SlotDayState | null;
+      if (parsed?.date === yesterday && parsed.resolved) return parsed;
+    } catch {}
+  }
+  return null;
 };
 
 /** True once the app has ever run the entry-alert check (persists across restarts). */
@@ -518,19 +536,26 @@ const snoozeJobId = (slotIndex: number) => `pillalert-snooze-${TIME_FIELDS[slotI
 
 /**
  * "Remind me later" that survives the app being backgrounded or killed: an
- * alarm-clock alarm on Android, a one-off OS notification elsewhere.
+ * alarm-clock alarm on Android, a one-off OS notification elsewhere. `day` is
+ * the day of the dose being snoozed (yesterday's for an evening dose snoozed
+ * after midnight), so the reminder comes back as THAT dose.
  */
-export async function scheduleSnoozeReminder(slotIndex: number, atMs: number, time: string) {
+export async function scheduleSnoozeReminder(
+  slotIndex: number,
+  atMs: number,
+  time: string,
+  day: string,
+) {
   try {
     if (Platform.OS === "android" && Alarms.isAvailable) {
-      if (await Alarms.snooze(slotIndex, atMs)) return;
+      if (await Alarms.snooze(slotIndex, atMs, day)) return;
     }
     const seconds = Math.max(1, Math.round((atMs - Date.now()) / 1000));
     await Notifications.scheduleNotificationAsync({
       identifier: snoozeJobId(slotIndex),
       content: {
         ...reminderContent(slotIndex, time),
-        data: { slotIndex, slotKey: TIME_FIELDS[slotIndex], snooze: true },
+        data: { slotIndex, slotKey: TIME_FIELDS[slotIndex], snooze: true, day },
         priority: Notifications.AndroidNotificationPriority.MAX,
         sound: "default",
         interruptionLevel: "timeSensitive",
@@ -547,11 +572,12 @@ export async function scheduleSnoozeReminder(slotIndex: number, atMs: number, ti
 }
 
 /**
- * Tell the phone which of today's doses are answered: their posted
- * notification and any snooze / re-notify go away, and a dose moved later the
- * same day is not notified again.
+ * Tell the phone which doses of `day` (today, or yesterday for a dose answered
+ * after midnight) are answered: their posted notification and any snooze /
+ * re-notify go away — only if they belong to that day's dose, never to the
+ * next day's — and a dose moved later the same day is not notified again.
  */
-export async function syncAnsweredReminders(day: string, slots: number[]) {
+export async function syncAnsweredReminders(day: string, slots: number[], times: string[]) {
   try {
     if (Platform.OS === "android" && Alarms.isAvailable) {
       await Alarms.setResolvedSlots(day, slots);
@@ -559,6 +585,9 @@ export async function syncAnsweredReminders(day: string, slots: number[]) {
     }
     for (const slot of slots) {
       if (slot < 0 || slot >= TIME_FIELDS.length) continue;
+      // Expo jobs carry no day: only touch them while `day` is the slot's
+      // latest dose, so yesterday's answer can't clear today's reminder.
+      if (occurrenceDayFor(timeToMinutes(times[slot] ?? ""), Date.now(), 0) !== day) continue;
       await Notifications.cancelScheduledNotificationAsync(snoozeJobId(slot)).catch(() => {});
       // A presented expo notification keeps its request identifier.
       await Notifications.dismissNotificationAsync(`pillalert-dose-${TIME_FIELDS[slot]}`).catch(() => {});

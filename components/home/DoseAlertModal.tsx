@@ -4,6 +4,7 @@ import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Modal, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { minutesOfDay, timeToMinutes } from "./helpers";
+import { dayKeyOf, minutesSinceOccurrence } from "./reminderLogic";
 import { tabletsLabel } from "./today";
 import type { Drug, TimeSlotKey } from "./types";
 import { DOSE_SNOOZE_MINUTES, TIME_FIELDS } from "./types";
@@ -14,6 +15,11 @@ type DoseAlertModalProps = {
   data: Drug[];
   /** Scheduled "HH:mm" for this slot — used to show how late the dose is. */
   scheduledTime?: string;
+  /** Day (yyyy-MM-dd) of the dose — yesterday's for an evening dose
+   * answered after midnight. */
+  scheduledDate?: string | null;
+  /** The screen's clock (minute-aligned), for "X min late". */
+  now: Date;
   onConfirm: (
     slotKey: TimeSlotKey,
     drugs: { name: string; qty: number }[],
@@ -30,6 +36,8 @@ export function DoseAlertModal({
   slotIndex,
   data,
   scheduledTime,
+  scheduledDate,
+  now,
   onConfirm,
   onSkip,
   onSnooze,
@@ -46,8 +54,15 @@ export function DoseAlertModal({
     .map((d) => ({ name: d.name, qty: d[slotKey] }));
 
   const scheduledMin = scheduledTime ? timeToMinutes(scheduledTime) : null;
-  const lateBy = scheduledMin === null ? 0 : minutesOfDay() - scheduledMin;
-  const title = `${theme.name} dose${scheduledTime ? `, ${scheduledTime}` : ""}`;
+  const lateBy =
+    scheduledMin === null
+      ? 0
+      : scheduledDate
+        ? minutesSinceOccurrence(scheduledDate, scheduledMin, now.getTime())
+        : minutesOfDay(now) - scheduledMin;
+  // Past midnight the sheet is about yesterday's dose — say so.
+  const yesterday = !!scheduledDate && scheduledDate !== dayKeyOf(now.getTime());
+  const title = `${theme.name} dose${scheduledTime ? `, ${scheduledTime}` : ""}${yesterday ? " yesterday" : ""}`;
 
   return (
     <Modal
