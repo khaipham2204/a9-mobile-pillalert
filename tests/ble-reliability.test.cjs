@@ -1,5 +1,5 @@
-// BLE data channel + reconnect + OTA tests. Loaded by tests/reliability.test.cjs
-// (package.json runs that file); can also run alone: node --test tests/ble-reliability.test.cjs
+// BLE data channel + reconnect + OTA tests. `npm run test:reliability` runs every
+// tests/*.test.cjs file; can also run alone: node --test tests/ble-reliability.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -425,6 +425,43 @@ test('OTA expected reboot suppresses automatic reconnect until OTA releases owne
   assert.equal(f.store.getState().error, null);
   f.store.getState().expectDisconnect(false);
   assert.equal(reconnectTimers(f).length, 1);
+});
+
+test('a box that drops and auto-reconnects raises no blocking error; a failed user connect still does', async () => {
+  const f = bleFixture(); f.init(); await f.connect('a');
+  f.devices.get('a').unreachable = true; // board reset / out of range
+  f.drop('a');
+  assert.equal(f.store.getState().error, null, 'no "disconnected" alert while reconnecting');
+  assert.equal(f.store.getState().reconnecting, true); // Home shows "Reconnecting…"
+  f.devices.get('a').unreachable = false;
+  await f.run(reconnectTimers(f)[0]);
+  assert.equal(f.store.getState().connectedDevice.id, 'a');
+  assert.equal(f.store.getState().error, null);
+  // Something the user did that failed is still reported.
+  f.device('b', { unreachable: true });
+  assert.equal(await f.connect('b'), false);
+  assert.match(f.store.getState().error, /out of range/);
+});
+
+test('connecting from the device screen goes BACK to Today instead of stacking a second one', () => {
+  const { StackRouter } = require('@react-navigation/routers');
+  const sent = [];
+  const nav = load('utils/NavigationService.ts', {
+    '@react-navigation/native': { createNavigationContainerRef: () => ({
+      isReady: () => true,
+      navigate: (name, params, options) => sent.push({ type: 'NAVIGATE', payload: { name, params, ...options } }),
+    }) },
+  });
+  nav.navigate('Tabs');
+  // The root stack: Today (Tabs) with "Connect your pillbox" pushed on top.
+  const router = StackRouter({});
+  const options = { routeNames: ['Tabs', 'BleDevices', 'Camera'], routeParamList: {}, routeGetIdList: {} };
+  let state = router.getInitialState(options);
+  state = router.getStateForAction(state, { type: 'NAVIGATE', payload: { name: 'BleDevices' } }, options);
+  assert.deepEqual(state.routes.map((r) => r.name), ['Tabs', 'BleDevices']);
+  state = router.getStateForAction(state, sent[0], options);
+  // The device screen (and its Bluetooth alerts) is gone, one Today only.
+  assert.deepEqual(state.routes.map((r) => r.name), ['Tabs']);
 });
 
 test('dropConnection (after OTA COMMIT) cancels the link but keeps the reconnect target', async () => {

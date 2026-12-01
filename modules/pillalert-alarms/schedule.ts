@@ -100,3 +100,57 @@ export function followUpIsCurrent(args: {
   const at = lastOccurrenceAt(args.hour, args.minute, args.now);
   return occurrenceKey(dayKey(at), args.hour, args.minute) === args.occurrence;
 }
+
+/** Day part of an occurrence key (Kotlin: ReminderTime.dayOf). */
+export const dayOf = (occurrence: string) => occurrence.split("@")[0];
+
+/**
+ * A snooze / re-notify alarm went off (Kotlin: ReminderReceiver.onFollowUp):
+ * post only for a current occurrence whose OWN day's dose is unanswered.
+ */
+export function decideFollowUp(args: {
+  hour: number;
+  minute: number;
+  now: number;
+  occurrence: string;
+  isResolved: (day: string) => boolean;
+}): { post: boolean; day: string } {
+  const day = dayOf(args.occurrence);
+  return { post: followUpIsCurrent(args) && !args.isResolved(day), day };
+}
+
+// ─── Answers kept per day (Kotlin: ReminderStore.setResolved / isResolved) ───
+
+/** Answers are kept for this many days (Kotlin: RESOLVED_DAYS_KEPT). */
+export const RESOLVED_DAYS_KEPT = 3;
+
+export type ResolvedBook = Record<string, number[]>;
+
+/** The app pushed the answered slots of `day`; other days are kept. */
+export function setResolvedDay(book: ResolvedBook, day: string, slots: number[]): ResolvedBook {
+  const next: ResolvedBook = { ...book, [day]: [...slots].sort((a, b) => a - b) };
+  Object.keys(next)
+    .sort()
+    .reverse()
+    .slice(RESOLVED_DAYS_KEPT)
+    .forEach((d) => delete next[d]);
+  return next;
+}
+
+export const isResolvedOn = (book: ResolvedBook, slot: number, day: string) =>
+  (book[day] ?? []).includes(slot);
+
+/**
+ * Answering the dose of `day` cancels the slot's follow-up / notification only
+ * if it is for that day (Kotlin: cancelFollowUpFor / ReminderNotifier.cancelFor).
+ * `recordedDay` = the day stored with it (null when armed/posted by an older
+ * build: then it can only be the slot's latest dose, `latestDay`).
+ */
+export function cancelsForDay(
+  recordedDay: string | null,
+  latestDay: string | null,
+  day: string,
+): boolean {
+  const shown = recordedDay ?? latestDay;
+  return shown === null || shown === day;
+}

@@ -705,9 +705,14 @@ export const useBluetoothStore = create<BluetoothState>((set, get) => {
   const onUnexpectedDisconnect = (device: BleDeviceRef) => {
     const expected = get()._expectDisconnect;
     teardownLink();
+    // A drop of the remembered box (board reset, out of range) is handled by
+    // the automatic reconnect, which Home / Settings show as "Reconnecting…".
+    // A blocking "disconnected" alert would only stay on screen after the box
+    // is back. Errors of something the user did (connect, save) still show.
+    const autoReconnects = !!reconnectTarget && reconnectTarget.id === device.id && !reconnectPaused;
     set({
       _expectDisconnect: false,
-      ...(expected
+      ...(expected || autoReconnects
         ? {}
         : { error: `Device "${deviceName(device) ?? device.id}" disconnected.` }),
     });

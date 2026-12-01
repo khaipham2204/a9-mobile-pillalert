@@ -28,7 +28,7 @@ function createStore(init) {
   return store;
 }
 
-function notificationFixture(granted = true, channelEnabled = true, { native = true, alreadyGranted = false, legacyChannel = false } = {}) {
+function notificationFixture(granted = true, channelEnabled = true, { native = true, alreadyGranted = false, legacyChannel = false, now } = {}) {
   const events = [], jobs = new Map([['unrelated', { identifier: 'unrelated', content: { data: {} } }]]);
   const channels = new Set(legacyChannel ? ['dose-reminders'] : []);
   let permission = alreadyGranted ? 'granted' : 'undetermined';
@@ -47,6 +47,7 @@ function notificationFixture(granted = true, channelEnabled = true, { native = t
     scheduleNotificationAsync: async (job) => { await Promise.resolve(); jobs.set(job.identifier, job); return job.identifier; },
     cancelScheduledNotificationAsync: async (id) => { jobs.delete(id); },
     cancelAllScheduledNotificationsAsync: async () => { throw new Error('Must not cancel unrelated alarms'); },
+    dismissNotificationAsync: async (id) => { events.push(`dismiss:${id}`); },
   };
   const alarmModule = {
     isAvailable: native,
@@ -62,7 +63,8 @@ function notificationFixture(granted = true, channelEnabled = true, { native = t
     'date-fns': { format() {}, set() {} }, 'expo-battery': {},
     'expo-constants': {}, 'expo-intent-launcher': {}, 'expo-speech': {},
     'expo-notifications': notifications, 'react-native': { Platform: { OS: 'android',Version:33 } },
-  });
+    './reminderLogic': load('components/home/reminderLogic.ts'),
+  }, now === undefined ? {} : { Date: class extends Date { static now() { return now; } } });
   return { helpers, events, jobs, alarms };
 }
 const minuteOf = (alarms, slot) => alarms.current.find((r) => r.id === `pillalert-dose-${slot}`).minute;
@@ -133,6 +135,26 @@ test('a disabled Android channel is not reported as ready', async () => {
   assert.equal(jobs.size,1);
   assert.equal(alarms.sets.length, 1); // #5: native alarms are armed even without permission; the receiver checks before posting
 });
+test("without the native module, yesterday's answer clears only yesterday's reminder", async () => {
+  const times = ['08:00', '12:00', '23:58'];
+  const snooze = (slot) => ({ identifier: `pillalert-snooze-${slot}`, content: { data: {} } });
+  // 08:05 on Dec 2: today's morning reminder is up and snoozed. The app also
+  // pushes yesterday's sheet (morning answered on Dec 1) — it must not touch it.
+  const f = notificationFixture(true, true, { native: false, now: new Date(2026, 11, 2, 8, 5).getTime() });
+  f.jobs.set('pillalert-snooze-morning', snooze('morning'));
+  await f.helpers.syncAnsweredReminders('2026-12-01', [0], times);
+  assert.equal(f.jobs.has('pillalert-snooze-morning'), true);
+  assert.equal(f.events.some((e) => e.startsWith('dismiss:')), false);
+  await f.helpers.syncAnsweredReminders('2026-12-02', [0], times);
+  assert.equal(f.jobs.has('pillalert-snooze-morning'), false);
+  assert.ok(f.events.includes('dismiss:pillalert-dose-morning'));
+  // 00:01 on Dec 2: the 23:58 dose of Dec 1 answered after midnight goes away.
+  const g = notificationFixture(true, true, { native: false, now: new Date(2026, 11, 2, 0, 1).getTime() });
+  g.jobs.set('pillalert-snooze-evening', snooze('evening'));
+  await g.helpers.syncAnsweredReminders('2026-12-01', [2], times);
+  assert.equal(g.jobs.has('pillalert-snooze-evening'), false);
+  assert.ok(g.events.includes('dismiss:pillalert-dose-evening'));
+});
 test('invalid times cannot replace a valid schedule', async () => {
   const { helpers, alarms } = notificationFixture();
   await helpers.syncSlotNotifications(['08:30','12:30','18:30']);
@@ -201,5 +223,5 @@ test('invalid board CRC cannot be used to accept an update check', async () => {
 
 // BLE connection / reconnect / data-channel ACK tests and the OTA store tests
 // live in ble-reliability.test.cjs (the "five attempts then stop" rule was
-// replaced by "keep retrying while foregrounded", issue 7).
-require('./ble-reliability.test.cjs');
+// replaced by "keep retrying while foregrounded", issue 7). `npm run
+// test:reliability` runs every tests/*.test.cjs file.

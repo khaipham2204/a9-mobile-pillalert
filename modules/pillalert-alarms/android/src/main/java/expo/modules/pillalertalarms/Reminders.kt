@@ -108,6 +108,12 @@ object ReminderTime {
   /** A snooze / re-notify is only valid for the occurrence it was armed for. */
   fun followUpIsCurrent(hour: Int, minute: Int, now: Long, occurrence: String): Boolean =
     occurrenceKey(dayKey(lastOccurrenceAt(hour, minute, now)), hour, minute) == occurrence
+
+  /** Day part of an occurrence key ("yyyy-MM-dd@HH:mm" -> "yyyy-MM-dd"). */
+  fun dayOf(occurrence: String): String = occurrence.substringBefore('@')
+
+  /** Answers are kept for this many days (today, yesterday, one spare). */
+  const val RESOLVED_DAYS_KEPT = 3
 }
 
 /**
@@ -122,8 +128,11 @@ object ReminderStore {
   private const val KEY_REMINDERS = "reminders"
   private const val KEY_ARMED = "armedIds"
   private const val KEY_LAST_FIRED = "lastFired"
+  // Single-day answers of the previous build (read once, then migrated).
   private const val KEY_RESOLVED_DAY = "resolvedDay"
   private const val KEY_RESOLVED_SLOTS = "resolvedSlots"
+  private const val KEY_RESOLVED_BY_DAY = "resolvedByDay"
+  private const val KEY_FOLLOW_UP = "followUpOccurrence"
 
   @Volatile
   private var migrated = false
@@ -195,19 +204,62 @@ object ReminderStore {
     prefs(ctx).edit().putString(KEY_LAST_FIRED, o.toString()).commit()
   }
 
-  /** Today's answered slots as pushed by the app. */
+  /**
+   * day -> answered slots. Kept per day: an evening dose answered after
+   * midnight is yesterday's answer, and pushing today's (empty) sheet must not
+   * wipe it - its pending re-notify checks it a few minutes later.
+   */
+  private fun resolvedByDay(p: SharedPreferences): JSONObject {
+    val raw = p.getString(KEY_RESOLVED_BY_DAY, null)
+    if (raw != null) {
+      try {
+        return JSONObject(raw)
+      } catch (_: Exception) {
+      }
+    }
+    val o = JSONObject()
+    val legacyDay = p.getString(KEY_RESOLVED_DAY, null) ?: return o
+    val arr = JSONArray()
+    (p.getString(KEY_RESOLVED_SLOTS, "") ?: "").split(",")
+      .mapNotNull { it.trim().toIntOrNull() }
+      .forEach { arr.put(it) }
+    return o.put(legacyDay, arr)
+  }
+
+  /** The answered slots of `day` as pushed by the app; other days are kept. */
   fun setResolved(ctx: Context, day: String, slots: Set<Int>) {
-    prefs(ctx).edit()
-      .putString(KEY_RESOLVED_DAY, day)
-      .putString(KEY_RESOLVED_SLOTS, slots.joinToString(","))
+    val p = prefs(ctx)
+    val all = resolvedByDay(p).put(day, JSONArray().apply { slots.sorted().forEach { put(it) } })
+    // yyyy-MM-dd sorts as text: keep the newest few days.
+    val days = all.keys().asSequence().toList().sortedDescending()
+    days.drop(ReminderTime.RESOLVED_DAYS_KEPT).forEach { all.remove(it) }
+    p.edit()
+      .putString(KEY_RESOLVED_BY_DAY, all.toString())
+      .remove(KEY_RESOLVED_DAY)
+      .remove(KEY_RESOLVED_SLOTS)
       .commit()
   }
 
   fun isResolved(ctx: Context, slot: Int, day: String): Boolean {
-    val p = prefs(ctx)
-    if (p.getString(KEY_RESOLVED_DAY, null) != day) return false
-    val raw = p.getString(KEY_RESOLVED_SLOTS, "") ?: ""
-    return raw.split(",").any { it.trim() == slot.toString() }
+    val arr = resolvedByDay(prefs(ctx)).optJSONArray(day) ?: return false
+    return (0 until arr.length()).any { arr.optInt(it, -1) == slot }
+  }
+
+  private fun followUpJson(ctx: Context): JSONObject = try {
+    JSONObject(prefs(ctx).getString(KEY_FOLLOW_UP, null) ?: "{}")
+  } catch (_: Exception) {
+    JSONObject()
+  }
+
+  /** Occurrence the slot's pending snooze / re-notify was armed for. */
+  fun followUpOccurrence(ctx: Context, slot: Int): String? =
+    followUpJson(ctx).optString(slot.toString(), "").ifEmpty { null }
+
+  fun setFollowUpOccurrence(ctx: Context, slot: Int, occurrence: String?) {
+    val o = followUpJson(ctx)
+    if (occurrence == null && !o.has(slot.toString())) return
+    if (occurrence == null) o.remove(slot.toString()) else o.put(slot.toString(), occurrence)
+    prefs(ctx).edit().putString(KEY_FOLLOW_UP, o.toString()).commit()
   }
 }
 
@@ -329,12 +381,45 @@ object AlarmScheduler {
   fun isArmed(ctx: Context, slot: Int): Boolean = existingDaily(ctx, slot) != null
 
   fun armFollowUp(ctx: Context, slot: Int, at: Long, attempt: Int, occurrence: String) {
+    ReminderStore.setFollowUpOccurrence(ctx, slot, occurrence)
     setAt(ctx, at, followUpIntent(ctx, slot, attempt, occurrence))
   }
 
   fun cancelFollowUp(ctx: Context, slot: Int) {
     cancelPending(ctx, existingFollowUp(ctx, slot))
+    ReminderStore.setFollowUpOccurrence(ctx, slot, null)
   }
+
+  /** Day of the slot's latest dose at `now` (null: no such reminder). */
+  fun currentOccurrenceDay(ctx: Context, slot: Int, now: Long): String? {
+    val r = ReminderStore.load(ctx).find { it.slotIndex == slot } ?: return null
+    return ReminderTime.dayKey(ReminderTime.lastOccurrenceAt(r.hour, r.minute, now))
+  }
+
+  /**
+   * Cancels the slot's snooze / re-notify only if it belongs to the dose of
+   * `day` - answering yesterday's evening dose must not cancel tonight's.
+   * A follow-up armed by an older build has no record: it can only be for
+   * the slot's latest dose (anything else is dropped as stale when it fires).
+   */
+  fun cancelFollowUpFor(ctx: Context, slot: Int, day: String, now: Long) {
+    val occurrence = ReminderStore.followUpOccurrence(ctx, slot)
+    val followUpDay = occurrence?.let { ReminderTime.dayOf(it) } ?: currentOccurrenceDay(ctx, slot, now)
+    if (followUpDay == null || followUpDay == day) cancelFollowUp(ctx, slot)
+  }
+
+  /**
+   * The app's answers for `day`: remembered (so no reminder for that day's
+   * dose posts again) and that day's posted notification + follow-up removed.
+   */
+  fun resolve(ctx: Context, day: String, slots: Set<Int>, now: Long = System.currentTimeMillis()): Unit =
+    synchronized(LOCK) {
+      ReminderStore.setResolved(ctx, day, slots)
+      for (slot in slots) {
+        cancelFollowUpFor(ctx, slot, day, now)
+        ReminderNotifier.cancelFor(ctx, slot, day, now)
+      }
+    }
 
   private fun cancelLegacy(ctx: Context, id: String) {
     val intent = Intent(ctx, ReminderReceiver::class.java).setAction(ACTION_FIRE)
@@ -401,11 +486,15 @@ object AlarmScheduler {
     }
   }
 
-  /** "Remind me later": one-shot alarm for the current occurrence of `slot`. */
-  fun snooze(ctx: Context, slot: Int, at: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(LOCK) {
+  /**
+   * "Remind me later": one-shot alarm for the dose of `day` (the app's alert
+   * date; null = the slot's latest dose). A snooze of yesterday's evening dose
+   * stays yesterday's: answering it later cancels it, not tonight's reminder.
+   */
+  fun snooze(ctx: Context, slot: Int, at: Long, day: String?, now: Long = System.currentTimeMillis()): Boolean = synchronized(LOCK) {
     val r = ReminderStore.load(ctx).find { it.slotIndex == slot } ?: return@synchronized false
-    val occurrenceAt = ReminderTime.lastOccurrenceAt(r.hour, r.minute, now)
-    val key = ReminderTime.occurrenceKey(ReminderTime.dayKey(occurrenceAt), r.hour, r.minute)
+    val occurrenceDay = day ?: ReminderTime.dayKey(ReminderTime.lastOccurrenceAt(r.hour, r.minute, now))
+    val key = ReminderTime.occurrenceKey(occurrenceDay, r.hour, r.minute)
     // attempt 0: the snooze itself; up to MAX_RENOTIFY re-notifications follow.
     armFollowUp(ctx, slot, maxOf(at, now + 1_000), 0, key)
     true
