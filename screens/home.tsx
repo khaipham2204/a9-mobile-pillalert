@@ -11,11 +11,19 @@ import { LabelPickerModal } from "@/components/home/LabelPickerModal";
 import { TimePickerModal } from "@/components/home/TimePickerModal";
 import { TodayHeader } from "@/components/home/TodayHeader";
 import { TodayOverview } from "@/components/home/TodayOverview";
-import { summarizeDay, useNow } from "@/components/home/today";
-import { addReminderListener } from "@/modules/pillalert-alarms";
+import { startMinuteTicker, summarizeDay, useNow } from "@/components/home/today";
+import { ReminderHealthBanner } from "@/components/home/ReminderHealthBanner";
+import { UndoSnackbar } from "@/components/home/UndoSnackbar";
+import { normalizeNotificationTime } from "@/components/home/reminderLogic";
+import {
+  addReminderListener,
+  addReminderTapListener,
+  consumeTappedReminder,
+} from "@/modules/pillalert-alarms";
 import {
   requestBatteryOptimizationExemption,
   setupNotificationHandler,
+  todayKey,
 } from "@/components/home/helpers";
 import {
   DOSE_CATCH_UP_MINUTES,
@@ -32,7 +40,7 @@ import type { RouteProp } from "@react-navigation/native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Notifications from "expo-notifications";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ActivityIndicator,
@@ -56,6 +64,8 @@ export default function HomeScreen() {
   const route = useRoute<RouteProp<TabParamList, "Home">>();
   const connectedDevice = useBluetoothStore((s) => s.connectedDevice);
   const connecting = useBluetoothStore((s) => s._connecting);
+  // Auto-reconnect waits between attempts — still show "Reconnecting…" then
+  const reconnecting = useBluetoothStore((s) => s.reconnecting);
   const slotState = useHomeStore((s) => s._slotState);
   const now = useNow();
   // "Set up plan" scrolls the table into view; otherwise nothing on screen changes
@@ -68,7 +78,8 @@ export default function HomeScreen() {
     savedData,
     photos,
     notes,
-    times,
+    times: committedTimes,
+    draftTimes,
     editing,
     previewUri,
     editingTimeIndex,
@@ -79,6 +90,8 @@ export default function HomeScreen() {
     saving,
     sendSuccessVisible,
     sendError,
+    qtyPopup,
+    snackbar,
     setEditing,
     increment,
     decrement,
@@ -106,8 +119,16 @@ export default function HomeScreen() {
     openDoseAlert,
     checkDoseAlerts,
     checkInitialDoseAlert,
+    openQtyPopup,
+    closeQtyPopup,
+    undoLastAnswer,
+    dismissSnackbar,
     history,
   } = useHomeStore();
+  // The table and time picker show the draft while editing; everything else
+  // (today, reminders, dose sheet) follows the committed times.
+  const times = committedTimes;
+  const tableTimes = editing && draftTimes ? draftTimes : committedTimes;
 
   // Today's three doses; recomputed as the clock moves or a dose is answered
   const day = useMemo(
@@ -127,9 +148,10 @@ export default function HomeScreen() {
     if (!lastResponse) return;
     // The tap is remembered *forever*, so ignore stale ones — otherwise
     // tomorrow's launch would replay yesterday's notification.
-    const firedAt = lastResponse.notification.date;
+    // iOS reports this in seconds, Android in ms.
+    const firedAt = normalizeNotificationTime(lastResponse.notification.date);
     const ageMinutes =
-      typeof firedAt === "number" ? (Date.now() - firedAt) / 60_000 : Infinity;
+      firedAt !== null ? (Date.now() - firedAt) / 60_000 : Infinity;
     if (ageMinutes > DOSE_CATCH_UP_MINUTES) return;
 
     const slotIndex = lastResponse.notification.request.content.data
@@ -145,6 +167,26 @@ export default function HomeScreen() {
     });
     return () => sub.remove();
   }, [openDoseAlert]);
+
+  // 1b. Android: a native reminder notification was tapped. Its slot comes
+  //     from the launch intent (cold start) or onNewIntent (running), read
+  //     once. A tap on yesterday's notification is ignored: answering it
+  //     would wrongly mark today's dose.
+  const consumeTap = useCallback(() => {
+    consumeTappedReminder()
+      .then((tap) => {
+        if (tap && tap.slotIndex >= 0 && (!tap.day || tap.day === todayKey())) {
+          openDoseAlert(tap.slotIndex);
+        }
+      })
+      .catch(() => {});
+  }, [openDoseAlert]);
+
+  useEffect(() => {
+    consumeTap();
+    const sub = addReminderTapListener(() => consumeTap());
+    return () => sub.remove();
+  }, [consumeTap]);
 
   // 2b. Fired while the app is in the foreground — the OS timer is reliable even
   //    when the JS interval below has been throttled.
@@ -165,7 +207,7 @@ export default function HomeScreen() {
   // user who never edited a time would otherwise have no notifications at all.
 
   useEffect(() => {
-    syncRemindersFromStore().then((granted) => {
+    syncRemindersFromStore({ prompt: true }).then((granted) => {
       if (granted) requestBatteryOptimizationExemption();
     });
   }, []);
@@ -184,11 +226,19 @@ export default function HomeScreen() {
     checkInitialRef.current = checkInitialDoseAlert;
   }, [checkInitialDoseAlert]);
 
+  const consumeTapRef = useRef(consumeTap);
+
+  useEffect(() => {
+    consumeTapRef.current = consumeTap;
+  }, [consumeTap]);
+
   useEffect(() => {
     // Only the very first call of a mount may bypass the catch-up cap (fresh
     // install case) — every later tick uses the regular checkDoseAlerts().
     checkInitialRef.current();
-    const interval = setInterval(
+    // Ticks land just after each minute boundary (a dose at 08:30 shows at
+    // 08:30:00, not up to 30 s later), at most DOSE_CHECK_INTERVAL_MS apart.
+    const stopTicker = startMinuteTicker(
       () => checkRef.current(),
       DOSE_CHECK_INTERVAL_MS,
     );
@@ -196,12 +246,17 @@ export default function HomeScreen() {
     // JS timers are frozen while the app is backgrounded, so a slot minute can
     // pass with no tick at all. Re-check the moment we come back to the front —
     // the store uses a catch-up window, so a late slot still raises the modal.
+    // Also re-arm the reminders (idempotent; never prompts): the user may
+    // just have turned notifications / alarms on in phone settings.
     const appStateSub = AppState.addEventListener("change", (state) => {
-      if (state === "active") checkRef.current();
+      if (state !== "active") return;
+      checkRef.current();
+      consumeTapRef.current();
+      void syncRemindersFromStore({ prompt: false });
     });
 
     return () => {
-      clearInterval(interval);
+      stopTicker();
       appStateSub.remove();
     };
   }, []);
@@ -268,7 +323,7 @@ export default function HomeScreen() {
                 ? (connectedDevice.localName ?? connectedDevice.name ?? "PillAlert")
                 : null
             }
-            connecting={connecting}
+            connecting={connecting || reconnecting}
             onPressStatus={() =>
               connectedDevice
                 ? tabNavigation.navigate("Settings")
@@ -277,6 +332,8 @@ export default function HomeScreen() {
           />
           {/* Firmware update (OTA) — only when the board is outdated or mid-update */}
           <FirmwareUpdateCard />
+          {/* Notifications / channel / exact alarms off: reminders can't ring */}
+          <ReminderHealthBanner planned={day.some((s) => s.pills.length > 0)} />
           <TodayOverview
             day={day}
             now={now}
@@ -306,16 +363,26 @@ export default function HomeScreen() {
               reminder. Save to send the plan to the pillbox.
             </Text>
           )}
+          {/* Reminders follow the committed plan, like the pillbox's beeper */}
+          {(editing || day.some((s) => s.pills.length > 0)) && (
+            <Text className="text-[13px] text-ink-soft mb-3 leading-[19px]">
+              Phone reminders follow the plan saved to the pillbox
+              {editing ? " — your changes count once you save them." : "."}
+            </Text>
+          )}
           <DrugTable
             data={data}
             notes={notes}
             editing={editing}
             photos={photos}
-            times={times}
+            times={tableTimes}
             onIncrement={increment}
             onDecrement={decrement}
             onHeaderPress={handleHeaderPress}
             onLabelPress={openLabelPicker}
+            popup={qtyPopup}
+            onOpenPopup={openQtyPopup}
+            onClosePopup={closeQtyPopup}
           />
           {/* Edit / save — the pressed colour lives on an inner View (see firmware card) */}
           <Pressable
@@ -420,7 +487,7 @@ export default function HomeScreen() {
       <TimePickerModal
         visible={editingTimeIndex !== null}
         index={editingTimeIndex}
-        times={times}
+        times={tableTimes}
         onClose={() => setEditingTimeIndex(null)}
         onChangeTime={setTimes}
       />
@@ -458,6 +525,13 @@ export default function HomeScreen() {
         onConfirm={handleDoseConfirm}
         onSkip={handleDoseSkip}
         onSnooze={snoozeDoseAlert}
+      />
+
+      {/* Undo after Taken / Skip; where a snoozed reminder will ring */}
+      <UndoSnackbar
+        snackbar={snackbar}
+        onUndo={undoLastAnswer}
+        onDismiss={dismissSnackbar}
       />
     </View>
   );

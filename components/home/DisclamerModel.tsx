@@ -1,3 +1,5 @@
+import { useHomeStore } from "@/store/homeStore";
+import { useEffect } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 interface DisclaimerModalProps {
@@ -6,6 +8,16 @@ interface DisclaimerModalProps {
 }
 
 export function DisclaimerModal({ visible, onAgree }: DisclaimerModalProps) {
+  // While it is on screen a dose alert waits (two Modals must not stack —
+  // iOS drops the second). Rendered by App and by Settings, hence a counter.
+  const pushExternalModal = useHomeStore((s) => s.pushExternalModal);
+  const popExternalModal = useHomeStore((s) => s.popExternalModal);
+  useEffect(() => {
+    if (!visible) return;
+    pushExternalModal();
+    return popExternalModal;
+  }, [visible, pushExternalModal, popExternalModal]);
+
   return (
     <Modal
       visible={visible}

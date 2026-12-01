@@ -1,0 +1,350 @@
+<title>PillAlert Issue Tracker</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column — summary strip, filter bar, issue list grouped by priority, then reference sections. */
+:root {
+  --bg: #f5f7f6;
+  --surface: #ffffff;
+  --fg: #16201d;
+  --muted: #5b6b66;
+  --line: #dce4e1;
+  --accent: #0f7a63;
+  --accent-soft: #dff1ea;
+  --p1: #c2412d; --p1-soft: #fbe6e2;
+  --p2: #b26a00; --p2-soft: #fbefd9;
+  --p3: #6d6a14; --p3-soft: #f3f1d6;
+  --st-doing: #1f5fbf; --st-doing-soft: #e2ecfb;
+  --st-done: #0f7a63; --st-done-soft: #dff1ea;
+  --st-tested: #3d6b14; --st-tested-soft: #e6f2d8;
+  --st-todo: #5b6b66; --st-todo-soft: #eceff0;
+  --st-decide: #8a3fa0; --st-decide-soft: #f3e4f7;
+  --font-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #101614; --surface: #17201d; --fg: #e4ece9; --muted: #95a6a0; --line: #2a3632;
+    --accent: #4cc7a4; --accent-soft: #163a30;
+    --p1: #f08a76; --p1-soft: #3d1f19; --p2: #f0b252; --p2-soft: #3a2a10; --p3: #d6d16a; --p3-soft: #33321a;
+    --st-doing: #7fb0ff; --st-doing-soft: #1a2a44; --st-done: #4cc7a4; --st-done-soft: #163a30;
+    --st-tested: #a6d97a; --st-tested-soft: #23331a; --st-todo: #95a6a0; --st-todo-soft: #222c29;
+    --st-decide: #d9a0eb; --st-decide-soft: #34213b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #101614; --surface: #17201d; --fg: #e4ece9; --muted: #95a6a0; --line: #2a3632;
+  --accent: #4cc7a4; --accent-soft: #163a30;
+  --p1: #f08a76; --p1-soft: #3d1f19; --p2: #f0b252; --p2-soft: #3a2a10; --p3: #d6d16a; --p3-soft: #33321a;
+  --st-doing: #7fb0ff; --st-doing-soft: #1a2a44; --st-done: #4cc7a4; --st-done-soft: #163a30;
+  --st-tested: #a6d97a; --st-tested-soft: #23331a; --st-todo: #95a6a0; --st-todo-soft: #222c29;
+  --st-decide: #d9a0eb; --st-decide-soft: #34213b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 15px/1.55 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 64px;
+}
+.wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 28px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; line-height: 1.25; }
+h1 { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.2rem; font-weight: 700; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+header { display: grid; gap: 8px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 0.88rem; }
+
+/* Summary strip */
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 2px; }
+.stat b { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.stat span { color: var(--muted); font-size: 0.82rem; }
+.progress { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; display: flex; }
+.progress i { display: block; height: 100%; }
+
+/* Filters */
+.filters { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; }
+.fgroup { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fgroup > span { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-right: 2px; }
+.chip {
+  font: inherit; font-size: 0.85rem; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+  border-radius: 99px; padding: 4px 12px; min-height: 32px;
+}
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.chip:focus-visible, .issue summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Issue list */
+.prio { display: grid; gap: 8px; }
+.prio-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.prio-head small { color: var(--muted); }
+.issue { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--pc); border-radius: 8px; }
+.issue summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 44px 1fr auto; gap: 4px 12px; align-items: start; padding: 12px 14px; }
+.issue summary::-webkit-details-marker { display: none; }
+.num { font-family: var(--font-mono); color: var(--pc); font-weight: 500; padding-top: 1px; }
+.ttl { min-width: 0; font-weight: 600; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pill { font-size: 0.75rem; font-weight: 600; border-radius: 99px; padding: 2px 9px; white-space: nowrap; }
+.grp { background: var(--bg); color: var(--muted); border: 1px solid var(--line); font-weight: 500; }
+.body { padding: 0 14px 14px 70px; display: grid; gap: 8px; font-size: 0.93rem; }
+.body dt { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.body dd { margin: 0 0 4px; }
+.empty { color: var(--muted); padding: 12px 0; }
+
+/* Reference sections */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 12px; }
+.panel ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+.check { list-style: none; padding-left: 0 !important; }
+.check li { display: flex; gap: 10px; align-items: baseline; }
+.check li::before { content: ""; flex: none; width: 14px; height: 14px; border: 1.5px solid var(--muted); border-radius: 3px; transform: translateY(2px); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 560px) {
+  .issue summary { grid-template-columns: 36px 1fr; }
+  .tags { grid-column: 2; justify-content: flex-start; }
+  .body { padding-left: 14px; }
+  h1 { font-size: 1.55rem; }
+}
+@media (prefers-reduced-motion: no-preference) { .chip { transition: background .15s, color .15s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>PillAlert — theo dõi xử lý issue</h1>
+    <p class="muted">Kết quả rà soát toàn bộ project (firmware Pico W, BLE/OTA, nhắc thuốc, native module Android) và tiến độ sửa.</p>
+    <div class="meta">
+      <span>Nhánh <code>ds1302</code></span>
+      <span id="updated">Cập nhật 30/11/2026 — đã sửa trong code, chờ test thiết bị</span>
+      <span>Nguồn: <code>docs/process.md</code></span>
+    </div>
+  </header>
+
+  <section class="summary" aria-label="Tổng quan">
+    <div class="stat"><b id="s-total">0</b><span>issue</span></div>
+    <div class="stat"><b id="s-p1">0</b><span>ưu tiên 1</span></div>
+    <div class="stat"><b id="s-done">0</b><span>đã sửa / đã test</span></div>
+    <div class="stat"><b id="s-decide">0</b><span>hoãn / chờ quyết định</span></div>
+  </section>
+  <div class="progress" id="bar" aria-hidden="true"></div>
+  <div class="legend" id="legend"></div>
+
+  <section class="filters" aria-label="Bộ lọc">
+    <div class="fgroup" id="f-prio"><span>Ưu tiên</span></div>
+    <div class="fgroup" id="f-group"><span>Nhóm</span></div>
+    <div class="fgroup" id="f-status"><span>Trạng thái</span></div>
+  </section>
+
+  <main id="list" aria-live="polite"></main>
+
+  <section class="panel">
+    <h2>Hợp đồng giao thức mới (app ↔ hộp)</h2>
+    <p class="muted">Đổi đồng thời ở firmware và app — nạp firmware mới và cài app mới cùng lúc.</p>
+    <ul>
+      <li><b>Khung message:</b> JSON UTF-8 + <code>\n</code> kết thúc, chia gói ≤ MTU−3 byte. Hộp ghép byte thô tới <code>\n</code> rồi mới parse. Vẫn nhận message cũ không có <code>\n</code> nếu parse được.</li>
+      <li><b>ACK:</b> hộp notify <code>{"type":"ack","id":&lt;timestamp&gt;,"ok":true|false}</code>. App chỉ báo "đã lưu" khi nhận ACK ok.</li>
+      <li><b>OTA:</b> BEGIN có <code>build</code> (số tăng dần), INFO trả <code>build</code>. App chỉ đề xuất cập nhật khi bản trong app mới hơn.</li>
+      <li><b>Xác nhận bản thử:</b> hộp xác nhận khi nhận INFO sau ≥5 s chạy; dự phòng tự xác nhận sau ~10 phút ổn định.</li>
+      <li><b>INFO</b> cắt theo MTU thật của kết nối.</li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Kết quả kiểm tra tự động</h2>
+    <ul>
+      <li><b>Test app (Node):</b> 87/87 pass — framing, ACK, tự kết nối lại, OTA, homeStore, logic nhắc thuốc.</li>
+      <li><b>Test firmware trên PC:</b> 32/32 pass — gồm mất điện ở mọi bước của OTA commit và rollback.</li>
+      <li><b>Type-check:</b> sạch, trừ 2 gói thiếu trong <code>node_modules</code> cũ (chạy <code>pnpm install</code>).</li>
+      <li><b>Chưa chạy trên thiết bị thật.</b> Code Kotlin chưa được biên dịch.</li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Rủi ro cần thử trên thiết bị trước tiên</h2>
+    <ul>
+      <li><b>RAM khi import <code>app.py</code> trên Pico W</b> (~44 KB). Nếu báo MemoryError: biên dịch sẵn bằng <code>mpy-cross</code>.</li>
+      <li><b>Kotlin chưa biên dịch</b> — build Android có thể lỗi compile.</li>
+      <li><b>Direct boot:</b> khởi động lại máy, không mở khoá, xem logcat. App crash thì bỏ <code>directBootAware</code> và <code>LOCKED_BOOT_COMPLETED</code>.</li>
+      <li><b>Giả định về BTstack</b> chưa kiểm chứng: sự kiện MTU, <code>gatts_notify</code> với dữ liệu truyền vào, đổi tên đè file trên littlefs.</li>
+      <li><b>Số build firmware:</b> sau khi commit phải chạy lại <code>pnpm firmware:bundle</code> để build lấy theo thời điểm commit.</li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Hoãn ở đợt này</h2>
+    <ul>
+      <li><b>#22 Bảo mật BLE:</b> chưa có ghép đôi và chưa ký bundle firmware — ai trong tầm Bluetooth vẫn gửi được lệnh và OTA. Cần làm trước khi phát hành rộng.</li>
+      <li><b>#30 Google Play:</b> vẫn khai báo <code>USE_EXACT_ALARM</code>. Nếu phát hành lên Play và bỏ quyền này, phải bỏ luôn <code>maxSdkVersion="32"</code> của <code>SCHEDULE_EXACT_ALARM</code>.</li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Kiểm thử trên thiết bị sau khi sửa</h2>
+    <ul class="check">
+      <li>Nạp toàn bộ <code>firmware/*.py</code> qua USB (gồm <code>main.py</code>, <code>ota.py</code> và file mới <code>pill_logic.py</code>), xoá <code>ota_last_error.txt</code>.</li>
+      <li>Lưu kế hoạch 6 thuốc nhiều lần → hộp hiển thị đúng; app chỉ báo "đã lưu" khi hộp ACK.</li>
+      <li>Rút điện / reset hộp đúng phút báo thức → không mất, không nổ đôi.</li>
+      <li>Ra khỏi tầm Bluetooth 5 phút rồi quay lại → app tự kết nối lại.</li>
+      <li>Nhắc thuốc khi app ở nền, bị vuốt tắt, sau khi khởi động lại máy.</li>
+      <li>"Remind me later" rồi khoá máy → được nhắc lại.</li>
+      <li>OTA từ hộp có file lỗi cũ → "Reinstall firmware" chạy được.</li>
+      <li>Hai điện thoại khác phiên bản app → không hạ cấp firmware qua lại.</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+const STATUS = {
+  todo:   { label: "Todo",            c: "--st-todo" },
+  doing:  { label: "Đang làm",        c: "--st-doing" },
+  done:   { label: "Đã sửa",          c: "--st-done" },
+  tested: { label: "Đã test",         c: "--st-tested" },
+  decide: { label: "Chờ quyết định",  c: "--st-decide" },
+  deferred: { label: "Hoãn",          c: "--st-decide" },
+};
+const PRIO = {
+  1: { label: "Ưu tiên 1", note: "có thể làm mất lần nhắc thuốc / hiểu sai", c: "--p1" },
+  2: { label: "Ưu tiên 2", note: "lỗi thật, ít gặp hơn", c: "--p2" },
+  3: { label: "Ưu tiên 3", note: "cải thiện", c: "--p3" },
+};
+const GROUPS = { FW: "Firmware", BLE: "BLE / OTA", REM: "Nhắc thuốc" };
+
+// id, priority, groups, status, title, impact, fix
+const ISSUES = [
+  [1,1,["FW"],"done","Lỗi trong vòng lặp chính làm hộp vào SAFE MODE","Một lỗi I2C của OLED hay MemoryError là hộp ngừng báo thức và BLE bị khởi động lại — ứng viên số 1 cho lỗi tự ngắt Bluetooth.","try/except từng vòng lặp; lỗi màn hình/pin không làm chết app; đếm crash và reset vài lần trước khi vào safe mode; safe mode vẫn báo thức tối thiểu."],
+  [2,1,["FW"],"done","Lỗi trong callback BLE làm hộp ngừng phát sóng","on_disconnect vẽ màn hình trước _advertise(); vẽ lỗi là không kết nối lại được tới khi reset.","Bọc từng callback trong try/except, gọi _advertise() trong finally."],
+  [3,1,["FW","BLE"],"done","App báo \"đã lưu\" nhưng hộp có thể bỏ qua kế hoạch","Message ~480 byte bị cắt thành nhiều gói; hộp ghép theo {…} nên cắt sau dấu } là xử lý nửa message rồi kẹt.","Khung \\n + chia gói ≤ MTU−3 + ACK/NACK; app chỉ báo đã lưu khi nhận ACK."],
+  [4,1,["REM"],"done","\"Remind me later\" chỉ nhắc lại khi app đang mở","Thời điểm nhắc lại chỉ nằm trong bộ nhớ JS; khoá máy là không được nhắc lại.","Alarm native một lần cho snooze; tự nhắc lại nếu chưa trả lời."],
+  [5,1,["REM"],"done","Bật lại quyền thông báo không đặt lại lịch nhắc","Thiếu quyền thì app bỏ qua việc đặt alarm; Home không cảnh báo.","Luôn đặt alarm native; đồng bộ khi app active; banner cảnh báo trên Home."],
+  [6,1,["REM"],"done","Sửa giờ bỏ qua Lưu/Hoàn tác","Gửi lỗi rồi Undo: điện thoại báo giờ mới, hộp báo giờ cũ.","Sửa trên bản nháp, chỉ áp dụng khi gửi thành công; Undo khôi phục cả giờ."],
+  [7,1,["BLE"],"done","Tự kết nối lại bỏ cuộc sau 5 lần; connect không có timeout","Đi xa ~3 phút rồi quay lại là mất kết nối hẳn; mở lại app là quên hộp.","Thử lại không giới hạn khi app mở; lưu id hộp; timeout 15 s; chỉ đặt mục tiêu sau khi kết nối thành công."],
+  [8,1,["BLE"],"done","Hộp cũ có file lỗi không cập nhật OTA được","INFO quá lớn nên app dừng trước BEGIN — đúng những hộp cần sửa nhất.","Chế độ \"cài lại toàn bộ\" bỏ qua so CRC."],
+  [9,2,["FW"],"done","OTA commit không nguyên tử; rollback có thể xoá file vừa khôi phục","Mất điện giữa lúc đổi tên có thể mất app.py hoặc trộn file cũ/mới.","Journal state committing + new_files; boot_check hoàn tất/hoàn tác; bọc lỗi."],
+  [10,2,["FW","BLE"],"done","Bản mới được xác nhận sau 15 s, không kiểm tra BLE","Bản làm hỏng BLE nhưng không crash vẫn được xác nhận; chỉ còn sửa qua USB.","Xác nhận khi nhận INFO từ app (+ dự phòng 10 phút)."],
+  [11,2,["FW"],"done","Xử lý message trong IRQ BLE chen ngang vòng lặp chính","Đọc DS1302 sai giờ; thay alarm_times đúng lúc so khớp gây crash.","IRQ chỉ đẩy byte vào hàng đợi; xử lý trong vòng lặp chính."],
+  [12,2,["FW"],"done","Giá trị đọc DS1302 không được kiểm tra","Dây lỏng cho ra giờ vô nghĩa; báo thức nổ đôi hoặc bị bỏ.","Kiểm tra khoảng, đọc 2 lần; lỗi thì dùng giờ tốt gần nhất + ticks."],
+  [13,2,["FW"],"done","Trường hợp biên của báo thức trên hộp","Reboot đúng phút báo, lưu kế hoạch đúng phút báo, trùng giờ 2 buổi, kế hoạch lỗi áp dụng một phần, bỏ qua offset múi giờ.","Lưu ngày đã nổ, cửa sổ bắt kịp, giới hạn thời lượng, validate trước khi gán."],
+  [14,2,["REM"],"done","Bấm thông báo Android không mở đúng buổi","pillalertSlotIndex gắn vào intent nhưng JS không đọc.","Native trả slot từ intent; gọi openDoseAlert(slot)."],
+  [15,2,["REM"],"done","Chế độ sửa / hộp thoại chặn popup nhắc vô thời hạn","Chỉ giữ một buổi trong hàng chờ; Disclaimer không được tính.","Popup nhắc ưu tiên hơn chế độ sửa; hàng đợi nhiều buổi."],
+  [16,2,["REM"],"done","Reboot / đổi giờ hệ thống","Liều lúc tắt máy không báo; chờ mở khoá mới đặt lại alarm; chỉnh giờ lùi báo đôi.","lastFiredDay, báo bù, LOCKED_BOOT_COMPLETED + direct boot, request code cố định."],
+  [17,2,["REM"],"done","Đã trả lời nhưng thông báo vẫn còn / nổ lại","Nguy cơ uống trùng liều.","Huỷ thông báo theo tag; truyền buổi đã trả lời xuống native."],
+  [18,2,["REM"],"done","Trả lời sau nửa đêm bị ghi vào ngày hôm sau","Buổi tối ngày mai bị đánh dấu đã uống.","Lưu ngày lúc mở popup và ghi nhận theo ngày đó."],
+  [19,2,["REM"],"done","\"Check reminders\" / test notification cho kết quả an tâm giả","Đếm theo danh sách đã lưu chứ không phải AlarmManager; test không đi qua đường native.","Kiểm tra alarm thật, hiện trạng thái exact alarm, test qua đường native."],
+  [20,2,["BLE"],"done","Race khi kết nối và OTA","Listener muộn, rò rỉ kết nối, OTA nhầm hộp, ACK DATA trùng làm hỏng update, dùng link chết sau COMMIT.","Sửa từng điểm theo review."],
+  [21,2,["BLE","FW"],"done","So phiên bản firmware bằng \"khác\" thay vì \"mới hơn\"","Hai điện thoại khác phiên bản hạ cấp firmware qua lại và khoá sửa kế hoạch.","Số build tăng dần; chỉ cập nhật khi bản trong app mới hơn."],
+  [22,2,["FW"],"deferred","Không có bảo mật BLE","Ai trong tầm sóng cũng đẩy được code hoặc sửa lịch.","Đã làm: OTA chỉ ghi file .py không thuộc file lõi. Hoãn: ghép đôi (LE Secure Connections) và ký bundle — cần làm trước khi phát hành rộng."],
+  [23,2,["REM"],"done","iOS: bấm thông báo không mở popup; thiếu quyền Bluetooth","iOS trả thời gian bằng giây; thiếu NSBluetoothAlwaysUsageDescription làm app crash.","Chuẩn hoá thời gian; thêm config plugin ble-plx."],
+  [24,3,["REM"],"done","Popup / trạng thái trong app trễ tới 30 s","Tick 30 s không khớp đầu phút.","Hẹn tick đúng đầu mỗi phút."],
+  [25,3,["FW"],"done","INFO cắt cố định theo MTU 247","iPhone MTU 185, Android lỗi MTU còn 23 → INFO bị cắt.","Hộp ghi nhận MTU thật qua _IRQ_MTU_EXCHANGED."],
+  [26,3,["BLE"],"done","Nút \"Bật Bluetooth\" không tác dụng trên Android 12+","ble-plx không mở được hộp thoại bật Bluetooth.","Tự gửi intent; Unauthorized = thiếu quyền."],
+  [27,3,["BLE","FW"],"done","Lỗi nhỏ của OTA","Huỷ vẫn COMMIT, trial báo up to date, INFO trễ, rò rỉ listener, đổi hộp không check, phiên OTA không timeout.","Sửa từng điểm."],
+  [28,3,["FW"],"done","Ghi state trên hộp không nguyên tử","Ghi lỗi giữa chừng có thể làm mất lịch báo thức.","Ghi file tạm + rename, giữ bản .bak."],
+  [29,3,["FW"],"done","Đọc pin không tin cậy","GP26 chưa có cầu phân áp nên giá trị trôi.","Bỏ giá trị phi lý, trung bình trượt, bỏ mẫu lúc buzzer kêu."],
+  [30,3,["REM"],"deferred","bypassDnd không tác dụng; USE_EXACT_ALARM và Google Play","Chưa xin quyền Notification Policy; Play có thể từ chối USE_EXACT_ALARM.","Đã làm: mục tuỳ chọn \"Ring during Do Not Disturb\"; maxSdkVersion=32 cho SCHEDULE_EXACT_ALARM. Hoãn: chính sách Play với USE_EXACT_ALARM."],
+  [31,3,["BLE"],"done","btoa/atob không hỗ trợ UTF-8","Tiềm ẩn — chỉ lỗi khi cho phép đặt tên thuốc tiếng Việt.","Mã hoá UTF-8 đúng chuẩn (thuộc hợp đồng giao thức)."],
+  [32,3,["REM"],"done","Nhắc nhở theo savedData, bảng hiển thị data","Chưa kết nối hộp thì số viên nhập vào không tạo nhắc nhở.","Ghi rõ trên UI hoặc đổi cách làm."],
+  [33,3,["REM"],"done","Accessibility cho người lớn tuổi","Không hoàn tác được; Skip sát \"nhắc sau\"; nút ▲/▼ nhỏ, thiếu nhãn.","Snackbar Undo, tách nút, nút ≥48 dp + nhãn, accessibilityRole."],
+  [34,3,["FW","BLE","REM"],"done","Test chủ yếu chạy trên mock","Chưa có test cho Kotlin và logic homeStore.","Thêm test cho homeStore, framing, OTA, firmware (CPython)."],
+  [35,3,["REM"],"done","Lặt vặt: import thừa, node_modules cũ","useEffect thừa trong DrugNoteModal.tsx; cần pnpm install lại.","Xoá import; pnpm install."],
+].map(([id, prio, groups, status, title, impact, fix]) => ({ id, prio, groups, status, title, impact, fix }));
+
+const filters = { prio: "all", group: "all", status: "all" };
+
+function chip(container, key, value, label) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "chip"; b.textContent = label;
+  b.dataset.value = value;
+  b.setAttribute("aria-pressed", String(filters[key] === value));
+  b.addEventListener("click", () => {
+    filters[key] = value;
+    container.querySelectorAll(".chip").forEach(c => c.setAttribute("aria-pressed", String(c.dataset.value === value)));
+    render();
+  });
+  container.appendChild(b);
+}
+
+function buildFilters() {
+  const fp = document.getElementById("f-prio"), fg = document.getElementById("f-group"), fs = document.getElementById("f-status");
+  chip(fp, "prio", "all", "Tất cả");
+  Object.entries(PRIO).forEach(([k, v]) => chip(fp, "prio", k, v.label.replace("Ưu tiên ", "P")));
+  chip(fg, "group", "all", "Tất cả");
+  Object.entries(GROUPS).forEach(([k, v]) => chip(fg, "group", k, v));
+  chip(fs, "status", "all", "Tất cả");
+  Object.entries(STATUS).forEach(([k, v]) => chip(fs, "status", k, v.label));
+}
+
+function pill(text, colorVar) {
+  const s = document.createElement("span");
+  s.className = "pill"; s.textContent = text;
+  s.style.color = `var(${colorVar})`; s.style.background = `var(${colorVar}-soft)`;
+  return s;
+}
+
+function render() {
+  const list = document.getElementById("list");
+  list.replaceChildren();
+  const shown = ISSUES.filter(i =>
+    (filters.prio === "all" || String(i.prio) === filters.prio) &&
+    (filters.group === "all" || i.groups.includes(filters.group)) &&
+    (filters.status === "all" || i.status === filters.status));
+
+  if (!shown.length) {
+    const p = document.createElement("p"); p.className = "empty";
+    p.textContent = "Không có issue nào khớp bộ lọc."; list.appendChild(p); return;
+  }
+  const wrap = document.createElement("div"); wrap.style.display = "grid"; wrap.style.gap = "22px";
+  [1, 2, 3].forEach(pr => {
+    const items = shown.filter(i => i.prio === pr);
+    if (!items.length) return;
+    const sec = document.createElement("section"); sec.className = "prio";
+    const head = document.createElement("div"); head.className = "prio-head";
+    const h = document.createElement("h2"); h.textContent = PRIO[pr].label; h.style.color = `var(${PRIO[pr].c})`;
+    const sm = document.createElement("small"); sm.textContent = `${PRIO[pr].note} · ${items.length} issue`;
+    head.append(h, sm); sec.appendChild(head);
+    items.forEach(i => {
+      const d = document.createElement("details"); d.className = "issue";
+      d.style.setProperty("--pc", `var(${PRIO[i.prio].c})`);
+      const s = document.createElement("summary");
+      const n = document.createElement("span"); n.className = "num"; n.textContent = "#" + i.id;
+      const t = document.createElement("span"); t.className = "ttl"; t.textContent = i.title;
+      const tags = document.createElement("span"); tags.className = "tags";
+      i.groups.forEach(g => { const gp = document.createElement("span"); gp.className = "pill grp"; gp.textContent = GROUPS[g]; tags.appendChild(gp); });
+      tags.appendChild(pill(STATUS[i.status].label, STATUS[i.status].c));
+      s.append(n, t, tags);
+      const body = document.createElement("dl"); body.className = "body";
+      [["Hậu quả", i.impact], ["Hướng xử lý", i.fix]].forEach(([k, v]) => {
+        const dt = document.createElement("dt"); dt.textContent = k;
+        const dd = document.createElement("dd"); dd.textContent = v;
+        body.append(dt, dd);
+      });
+      d.append(s, body); sec.appendChild(d);
+    });
+    wrap.appendChild(sec);
+  });
+  list.appendChild(wrap);
+}
+
+function summarize() {
+  const count = st => ISSUES.filter(i => i.status === st).length;
+  document.getElementById("s-total").textContent = ISSUES.length;
+  document.getElementById("s-p1").textContent = ISSUES.filter(i => i.prio === 1).length;
+  document.getElementById("s-done").textContent = count("done") + count("tested");
+  document.getElementById("s-decide").textContent = count("decide") + count("deferred");
+  const bar = document.getElementById("bar"), legend = document.getElementById("legend");
+  ["tested", "done", "doing", "decide", "deferred", "todo"].forEach(st => {
+    const n = count(st); if (!n) return;
+    const seg = document.createElement("i");
+    seg.style.width = (n / ISSUES.length * 100) + "%"; seg.style.background = `var(${STATUS[st].c})`;
+    bar.appendChild(seg);
+    legend.appendChild(pill(`${STATUS[st].label}: ${n}`, STATUS[st].c));
+  });
+}
+
+buildFilters(); summarize(); render();
+</script>

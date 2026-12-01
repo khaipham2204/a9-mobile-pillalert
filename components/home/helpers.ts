@@ -6,7 +6,8 @@ import Constants from "expo-constants";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
 import * as Speech from "expo-speech";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
+import type { ReminderHealth } from "./reminderLogic";
 import {
   DEFAULT_TIMES,
   DOSE_NOTIFICATION_CHANNEL_ID,
@@ -199,30 +200,57 @@ let notificationSync: Promise<boolean> = Promise.resolve(true);
 export const activeSlots = (data: { morning: number; noon: number; evening: number }[]) =>
   TIME_FIELDS.map((field) => data.some((d) => d[field] > 0));
 
+/**
+ * Arm the phone reminders and report whether they can actually ring
+ * (permission granted and dose channel not blocked).
+ *
+ * Android (native alarm module): the alarms are armed EVEN WITHOUT
+ * permission — the receiver checks areNotificationsEnabled() when it posts —
+ * so turning notifications on later is enough, no re-sync needed. The expo
+ * fallback (iOS / old builds) keeps its existing jobs until permission is
+ * granted; the AppState "active" re-sync arms them then.
+ *
+ * `prompt: false` (app resume) never opens the system permission dialog.
+ */
 export function syncSlotNotifications(
   times: string[],
   active: boolean[] = TIME_FIELDS.map(() => true),
+  opts: { prompt?: boolean } = {},
 ): Promise<boolean> {
   const snapshot = [...times];
   const activeSnapshot = [...active];
+  const prompt = opts.prompt !== false;
   // Mount, edits and resume can overlap. Serialize native scheduling so an
   // older request cannot delete/overwrite the latest reminder times.
   notificationSync = notificationSync.catch(() => false).then(async () => {
     try {
-      const granted = await requestNotificationPermission();
-      if (!granted) return false;
-      if (Platform.OS === "android" && Number(Platform.Version) >= 26) {
-        const channel = await Notifications.getNotificationChannelAsync(DOSE_NOTIFICATION_CHANNEL_ID);
-        if (!channel || channel.importance === Notifications.AndroidImportance.NONE) return false;
-      }
+      const granted = prompt
+        ? await requestNotificationPermission()
+        : await hasNotificationPermission();
+      const channelOk = await doseChannelEnabled();
+      const nativeAlarms = Platform.OS === "android" && Alarms.isAvailable;
+      if (!nativeAlarms && (!granted || !channelOk)) return false;
       await scheduleSlotNotifications(snapshot, activeSnapshot);
-      return true;
+      return granted && channelOk;
     } catch (err) {
       console.warn("Phone reminders were not fully scheduled:", err);
       return false;
     }
   });
   return notificationSync;
+}
+
+/** Permission state without ever showing the system dialog. */
+export async function hasNotificationPermission() {
+  await ensureDoseChannel();
+  const current = await Notifications.getPermissionsAsync();
+  return current.status === "granted";
+}
+
+async function doseChannelEnabled() {
+  if (Platform.OS !== "android" || Number(Platform.Version) < 26) return true;
+  const channel = await Notifications.getNotificationChannelAsync(DOSE_NOTIFICATION_CHANNEL_ID);
+  return !!channel && channel.importance !== Notifications.AndroidImportance.NONE;
 }
 
 async function ensureDoseChannel() {
@@ -371,10 +399,194 @@ export async function scheduleSlotNotifications(
 
 /** How many of the daily dose reminders are armed on this phone. */
 export async function countScheduledReminders(): Promise<number> {
+  return (await inspectReminders()).filter((r) => r.armed).length;
+}
+
+export type ReminderCheck = {
+  slotIndex: number;
+  /** Stored AND its alarm really exists (Android: PendingIntent FLAG_NO_CREATE). */
+  armed: boolean;
+  /** Next ring, ms since epoch, when known. */
+  nextAt: number | null;
+};
+
+/** One entry per dose time that has a reminder registered on this phone. */
+export async function inspectReminders(): Promise<ReminderCheck[]> {
   if (Platform.OS === "android" && Alarms.isAvailable) {
-    const armed = await Alarms.getDailyReminders();
-    return TIME_FIELDS.filter((slot) => armed.some((r) => r.id === `pillalert-dose-${slot}`)).length;
+    const stored = await Alarms.getDailyReminders();
+    return TIME_FIELDS.flatMap((slot, i) => {
+      const r = stored.find((x) => x.id === `pillalert-dose-${slot}`);
+      // `armed` is undefined on native builds older than the check: trust the list.
+      return r ? [{ slotIndex: i, armed: r.armed !== false, nextAt: r.nextTriggerAt ?? null }] : [];
+    });
   }
   const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-  return TIME_FIELDS.filter((slot) => scheduled.some((r) => r.identifier === `pillalert-dose-${slot}`)).length;
+  return TIME_FIELDS.flatMap((slot, i) =>
+    scheduled.some((r) => r.identifier === `pillalert-dose-${slot}`)
+      ? [{ slotIndex: i, armed: true, nextAt: null }]
+      : [],
+  );
+}
+
+// ─── Reminder health / settings shortcuts ─────────────────────────────────────
+
+/** Can reminders ring, and on time? Drives the Home banner and Settings. */
+export async function getReminderHealth(): Promise<ReminderHealth> {
+  if (Platform.OS === "android" && Alarms.isAvailable) {
+    const s = await Alarms.getStatus(DOSE_NOTIFICATION_CHANNEL_ID).catch(() => null);
+    if (s) {
+      return {
+        notifications: s.notificationsEnabled,
+        // -1: channel not created yet — the next sync creates it, not a block.
+        channel: s.channelImportance !== 0,
+        exactAlarms: s.canScheduleExactAlarms,
+        dndAccess: s.dndAccess,
+      };
+    }
+  }
+  const perm = await Notifications.getPermissionsAsync();
+  let channel = true;
+  if (Platform.OS === "android" && Number(Platform.Version) >= 26) {
+    const c = await Notifications.getNotificationChannelAsync(DOSE_NOTIFICATION_CHANNEL_ID);
+    channel = !c || c.importance !== Notifications.AndroidImportance.NONE;
+  }
+  const exactAlarms =
+    Platform.OS === "android" && Alarms.isAvailable ? await Alarms.canScheduleExactAlarms() : true;
+  return { notifications: perm.status === "granted", channel, exactAlarms, dndAccess: null };
+}
+
+const appPackage = () => Constants.expoConfig?.android?.package;
+
+/** App-level notification settings (Android), app settings (iOS). */
+export async function openNotificationSettings() {
+  const pkg = appPackage();
+  if (Platform.OS === "android" && pkg) {
+    try {
+      await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.APP_NOTIFICATION_SETTINGS, {
+        extra: { "android.provider.extra.APP_PACKAGE": pkg },
+      });
+      return;
+    } catch {}
+  }
+  await Linking.openSettings().catch(() => {});
+}
+
+/** Settings of the dose-reminder channel (when only that channel is blocked). */
+export async function openDoseChannelSettings() {
+  const pkg = appPackage();
+  if (Platform.OS === "android" && Number(Platform.Version) >= 26 && pkg) {
+    try {
+      await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.CHANNEL_NOTIFICATION_SETTINGS, {
+        extra: {
+          "android.provider.extra.APP_PACKAGE": pkg,
+          "android.provider.extra.CHANNEL_ID": DOSE_NOTIFICATION_CHANNEL_ID,
+        },
+      });
+      return;
+    } catch {}
+  }
+  await openNotificationSettings();
+}
+
+/** "Alarms & reminders" special access (Android 12+). */
+export async function openExactAlarmSettings() {
+  const pkg = appPackage();
+  if (Platform.OS === "android" && Number(Platform.Version) >= 31 && pkg) {
+    try {
+      await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.REQUEST_SCHEDULE_EXACT_ALARM, {
+        data: `package:${pkg}`,
+      });
+      return;
+    } catch {}
+  }
+  await Linking.openSettings().catch(() => {});
+}
+
+/** "Do Not Disturb access" list — lets the dose channel ring through DND. */
+export async function openDndAccessSettings() {
+  if (Platform.OS !== "android") return;
+  try {
+    await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.NOTIFICATION_POLICY_ACCESS_SETTINGS);
+  } catch {
+    await Linking.openSettings().catch(() => {});
+  }
+}
+
+// ─── Snooze / answered / test — follow the native alarm path ─────────────────
+
+const snoozeJobId = (slotIndex: number) => `pillalert-snooze-${TIME_FIELDS[slotIndex]}`;
+
+/**
+ * "Remind me later" that survives the app being backgrounded or killed: an
+ * alarm-clock alarm on Android, a one-off OS notification elsewhere.
+ */
+export async function scheduleSnoozeReminder(slotIndex: number, atMs: number, time: string) {
+  try {
+    if (Platform.OS === "android" && Alarms.isAvailable) {
+      if (await Alarms.snooze(slotIndex, atMs)) return;
+    }
+    const seconds = Math.max(1, Math.round((atMs - Date.now()) / 1000));
+    await Notifications.scheduleNotificationAsync({
+      identifier: snoozeJobId(slotIndex),
+      content: {
+        ...reminderContent(slotIndex, time),
+        data: { slotIndex, slotKey: TIME_FIELDS[slotIndex], snooze: true },
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        sound: "default",
+        interruptionLevel: "timeSensitive",
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds,
+        channelId: DOSE_NOTIFICATION_CHANNEL_ID,
+      },
+    });
+  } catch (err) {
+    console.warn("Snooze reminder was not scheduled:", err);
+  }
+}
+
+/**
+ * Tell the phone which of today's doses are answered: their posted
+ * notification and any snooze / re-notify go away, and a dose moved later the
+ * same day is not notified again.
+ */
+export async function syncAnsweredReminders(day: string, slots: number[]) {
+  try {
+    if (Platform.OS === "android" && Alarms.isAvailable) {
+      await Alarms.setResolvedSlots(day, slots);
+      return;
+    }
+    for (const slot of slots) {
+      if (slot < 0 || slot >= TIME_FIELDS.length) continue;
+      await Notifications.cancelScheduledNotificationAsync(snoozeJobId(slot)).catch(() => {});
+      // A presented expo notification keeps its request identifier.
+      await Notifications.dismissNotificationAsync(`pillalert-dose-${TIME_FIELDS[slot]}`).catch(() => {});
+      await Notifications.dismissNotificationAsync(snoozeJobId(slot)).catch(() => {});
+    }
+  } catch (err) {
+    console.warn("Answered reminders were not cleared:", err);
+  }
+}
+
+/**
+ * Test reminder `delayMs` out. Android: the real alarm → receiver → channel
+ * path the dose reminders use. Returns how it was sent.
+ */
+export async function scheduleTestReminder(delayMs: number): Promise<"alarm" | "notification"> {
+  const title = "PillAlert test";
+  const body = "This is a phone reminder test, not a medication confirmation.";
+  if (Platform.OS === "android" && Alarms.isAvailable && Alarms.supportsNativeTest()) {
+    await Alarms.scheduleTest(DOSE_NOTIFICATION_CHANNEL_ID, delayMs, title, body);
+    return "alarm";
+  }
+  await Notifications.scheduleNotificationAsync({
+    content: { title, body, sound: "default", data: { kind: "phone-reminder-test" } },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: Math.max(1, Math.round(delayMs / 1000)),
+      channelId: DOSE_NOTIFICATION_CHANNEL_ID,
+    },
+  });
+  return "notification";
 }

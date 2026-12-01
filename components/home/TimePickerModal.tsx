@@ -48,18 +48,20 @@ export function TimePickerModal({
               {TIME_ICONS[index]} {TIME_LABELS[index]}
             </Text>
             <Text className="text-slate-500 text-xs text-center mb-6">
-              Set medication time
+              Set medication time. Saved to the pillbox and phone reminders when you save the plan.
             </Text>
 
             <View className="flex-row items-center justify-center gap-4">
               <SpinnerColumn
                 value={h}
+                label="Hour"
                 onUp={() => adjust("h", 1)}
                 onDown={() => adjust("h", -1)}
               />
               <Text className="text-blue-700 text-3xl font-bold mb-4">:</Text>
               <SpinnerColumn
                 value={m}
+                label="Minutes"
                 onUp={() => adjust("m", 1)}
                 onDown={() => adjust("m", -1)}
               />
@@ -67,7 +69,8 @@ export function TimePickerModal({
 
             <Pressable
               onPress={onClose}
-              className="mt-6 bg-blue-600 active:bg-blue-700 rounded-xl py-3 items-center"
+              accessibilityRole="button"
+              className="mt-6 min-h-[48px] justify-center bg-blue-600 active:bg-blue-700 rounded-xl py-3 items-center"
             >
               <Text className="text-white font-bold">Confirm</Text>
             </Pressable>
