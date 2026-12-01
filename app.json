@@ -34,7 +34,6 @@
         "READ_MEDIA_VIDEO",
         "READ_MEDIA_AUDIO",
         "POST_NOTIFICATIONS",
-        "SCHEDULE_EXACT_ALARM",
         "USE_EXACT_ALARM",
         "RECEIVE_BOOT_COMPLETED",
         "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
@@ -49,6 +48,14 @@
     },
     "plugins": [
       "expo-notifications",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "modes": [],
+          "bluetoothAlwaysPermission": "Pill Alert uses Bluetooth to connect to your pillbox and send it your medication plan."
+        }
+      ],
       [
         "expo-splash-screen",
         {

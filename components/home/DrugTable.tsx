@@ -1,7 +1,6 @@
 import { Text } from "@/components/ui/text";
 import { PINE, SLOT_THEMES } from "@/constants/slots";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import { useState } from "react";
 import { Modal, Pressable, View } from "react-native";
 import slugify from "slugify";
 import type { Drug, TimeSlotKey } from "./types";
@@ -17,6 +16,10 @@ type DrugTableProps = {
   onDecrement: (index: number, field: TimeSlotKey) => void;
   onHeaderPress: (i: number) => void;
   onLabelPress: (label: string) => void;
+  /** Tablet-count popup (kept in the store so dose alerts wait for it). */
+  popup: { index: number; field: TimeSlotKey } | null;
+  onOpenPopup: (index: number, field: TimeSlotKey) => void;
+  onClosePopup: () => void;
 };
 
 const NAME_COL = "flex-[1.35]";
@@ -37,11 +40,10 @@ export function DrugTable({
   onDecrement,
   onHeaderPress,
   onLabelPress,
+  popup,
+  onOpenPopup,
+  onClosePopup,
 }: DrugTableProps) {
-  const [popup, setPopup] = useState<{
-    index: number;
-    field: TimeSlotKey;
-  } | null>(null);
   const popupSlot = popup ? TIME_FIELDS.indexOf(popup.field) : 0;
 
   return (
@@ -113,7 +115,7 @@ export function DrugTable({
               return (
                 <View key={field} className={`${SLOT_COL} items-center`}>
                   <Pressable
-                    onPress={() => editing && setPopup({ index, field })}
+                    onPress={() => editing && onOpenPopup(index, field)}
                     disabled={!editing}
                     accessibilityRole={editing ? "button" : undefined}
                     accessibilityLabel={`${item.name}, ${theme.name}: ${qty} ${qty === 1 ? "tablet" : "tablets"}`}
@@ -138,11 +140,11 @@ export function DrugTable({
         transparent
         statusBarTranslucent
         animationType="fade"
-        onRequestClose={() => setPopup(null)}
+        onRequestClose={() => onClosePopup()}
       >
         <Pressable
           className="flex-1 items-center justify-center bg-black/50 px-8"
-          onPress={() => setPopup(null)}
+          onPress={() => onClosePopup()}
         >
           <Pressable
             className="bg-white rounded-3xl w-full max-w-xs overflow-hidden"
@@ -161,6 +163,7 @@ export function DrugTable({
                   <View className="flex-row items-center gap-6 my-5">
                     <Pressable
                       onPress={() => onDecrement(popup.index, popup.field)}
+                      accessibilityRole="button"
                       accessibilityLabel="One tablet less"
                       className="w-16 h-16 rounded-full items-center justify-center border-2 border-line"
                     >
@@ -176,6 +179,7 @@ export function DrugTable({
                     </View>
                     <Pressable
                       onPress={() => onIncrement(popup.index, popup.field)}
+                      accessibilityRole="button"
                       accessibilityLabel="One tablet more"
                       className="w-16 h-16 rounded-full items-center justify-center bg-pine"
                     >
@@ -183,7 +187,8 @@ export function DrugTable({
                     </Pressable>
                   </View>
                   <Pressable
-                    onPress={() => setPopup(null)}
+                    onPress={() => onClosePopup()}
+                    accessibilityRole="button"
                     className="self-stretch py-3.5 rounded-xl bg-pine-wash items-center"
                   >
                     <Text className="text-[17px] font-strong text-pine-deep">Done</Text>

@@ -94,6 +94,7 @@ function NextDose({ day, now, onOpenDose, onEditPlan }: Props) {
         </Text>
         <Pressable
           onPress={onEditPlan}
+          accessibilityRole="button"
           className="mt-4 self-start bg-pine rounded-xl px-5 py-3"
         >
           <Text className="font-strong text-white text-[17px]">Set up plan</Text>
@@ -151,7 +152,9 @@ function NextDose({ day, now, onOpenDose, onEditPlan }: Props) {
         {due && (
           <Pressable
             onPress={() => onOpenDose(slot.index)}
-            className="mt-4 bg-pine rounded-xl py-3.5 items-center"
+            accessibilityRole="button"
+            accessibilityLabel={`Record this dose: ${theme.name.toLowerCase()} tablets`}
+            className="mt-4 bg-pine rounded-xl min-h-[52px] py-3.5 items-center justify-center"
           >
             <Text className="font-strong text-white text-[17px]">
               Record this dose

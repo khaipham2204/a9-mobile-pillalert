@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { minutesOfDay, timeToMinutes, todayKey } from "./helpers";
+import { nextTickDelay } from "./reminderLogic";
 import type { Drug, SlotDayState } from "./types";
 import { DOSE_CATCH_UP_MINUTES, TIME_FIELDS } from "./types";
 
@@ -74,12 +75,31 @@ export function formatCountdown(
 export const tabletsLabel = (qty: number) =>
   `${qty} ${qty === 1 ? "tablet" : "tablets"}`;
 
-/** Re-renders the caller every `intervalMs` so relative times stay honest. */
-export function useNow(intervalMs = 30_000): Date {
+/**
+ * Calls `onTick` just after every minute boundary (and at least every
+ * `maxGapMs`), re-arming a one-shot timer each time instead of a free-running
+ * interval that drifts up to 30 s behind the clock. Returns a stop function.
+ */
+export function startMinuteTicker(onTick: () => void, maxGapMs = 30_000): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  const arm = () => {
+    timer = setTimeout(() => {
+      if (stopped) return;
+      onTick();
+      arm();
+    }, nextTickDelay(Date.now(), maxGapMs));
+  };
+  arm();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
+}
+
+/** Re-renders the caller each minute (aligned) so relative times stay honest. */
+export function useNow(maxGapMs = 30_000): Date {
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
+  useEffect(() => startMinuteTicker(() => setNow(new Date()), maxGapMs), [maxGapMs]);
   return now;
 }

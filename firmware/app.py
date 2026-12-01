@@ -1,19 +1,57 @@
 from machine import Pin, I2C, ADC
+import os
+import sys
+import gc
 import time
 import ujson
-import ubinascii
-import sh1106
 import ota
 from ds1302 import DS1302
-from ble_server import BLEServer
+from pill_logic import (
+    ACK_MAX_BYTES,
+    DAY_PERIODS,
+    DEFAULT_ALARM_DURATION_MS,
+    DEFAULT_TIMEZONE_OFFSET_MINUTES,
+    MAX_DRUG_SLOTS,
+    RX_OVERFLOW,
+    build_ack,
+    build_alarm_plan,
+    decode_ble_message,
+    format_date,
+    format_hhmm,
+    normalize_drug_slots,
+    plan_from_state,
+    rx_check_idle,
+    rx_feed,
+    rx_reset,
+    to_ascii,
+    validate_duration_ms,
+    validate_timezone_offset,
+    to_int,
+    minute_of_day,
+    alarm_minutes_ago,
+    alarm_day,
+)
+
+# Thư viện OTA được: lỗi import không được giết app (alarm vẫn phải chạy)
+try:
+    import sh1106
+except Exception as _err:
+    print("sh1106 import failed:", _err)
+    sh1106 = None
+
+try:
+    from ble_server import BLEServer
+except Exception as _err:
+    print("ble_server import failed:", _err)
+    BLEServer = None
 
 # ---------- CONFIG ----------
-# Build note: 2026-11-08 test OTA #3 (nút OK thẻ firmware ở Home)
+# Build note: 2026-11-30 reliability (framing+ACK, alarm/RTC/state hardening)
 SETTING_TIME = "SETTING_TIME"
 SETTING_ALARM_TIME = "SETTING_ALARM_TIME"
-DEFAULT_TIMEZONE_OFFSET_MINUTES = 7 * 60  # Vietnam UTC+7
-MAX_BLE_BUFFER_SIZE = 4096
 STATE_FILE = "/pill_alert_state.json"
+STATE_TMP_FILE = "/pill_alert_state.json.tmp"
+STATE_BAK_FILE = "/pill_alert_state.json.bak"
 OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu cho OLED
 
 # Chân theo sơ đồ Pillbox_new (Pico W):
@@ -23,13 +61,17 @@ OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu c
 # - 6 LED slot thuốc: slot1 GP6, slot2 GP9, slot3 GP14, slot4 GP13,
 #   slot5 GP8, slot6 GP7
 # Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W.
+# (main.py có bản sao các chân buzzer/LED cho vòng alarm tối thiểu ở safe mode)
 OLED_I2C_ID = 1
 OLED_SDA_PIN = 2
 OLED_SCL_PIN = 3
+DISPLAY_RETRY_MS = 10_000  # OLED lỗi -> thử khởi tạo lại sau bấy nhiêu ms
 
 DS1302_CE_PIN = 10
 DS1302_IO_PIN = 11
 DS1302_SCLK_PIN = 12
+# Số lần đọc RTC hỏng liên tiếp (~10 lần/giây) trước khi báo lỗi trên OLED
+RTC_ERROR_THRESHOLD = 30
 
 LED_PIN = "LED"
 
@@ -46,7 +88,9 @@ PILL_SLOT_LED_PINS = (LED1_slot1, LED4_slot2, LED6_slot3, LED5_slot4, LED3_slot5
 
 BUZZER_PIN = 15
 BUZZER_TOGGLE_INTERVAL_MS = 300
-DEFAULT_ALARM_DURATION_MS = 15_000  # 30 giây
+# Board khởi động lại trong vòng bấy nhiêu phút sau giờ alarm -> vẫn kêu bù
+ALARM_CATCHUP_MINUTES = 5
+MAX_PENDING_ALARMS = 6
 
 # Pin LiPo đo qua cầu phân áp 2 điện trở bằng nhau (vd 100k + 100k) nối vào
 # GP26 (ADC0, chân vật lý 31). Sơ đồ Pillbox_new chưa có cầu phân áp này,
@@ -55,6 +99,12 @@ DEFAULT_ALARM_DURATION_MS = 15_000  # 30 giây
 BATTERY_ADC_PIN = 26
 BATTERY_VOLTAGE_DIVIDER = 2.0  # 2 điện trở bằng nhau -> chia đôi điện áp
 BATTERY_READ_INTERVAL_MS = 5000  # đo mỗi 5s, không cần đo liên tục
+# Ngoài khoảng này = không có pin/cầu phân áp (chân ADC thả nổi) -> "không rõ"
+BATTERY_MIN_PLAUSIBLE_V = 2.5
+BATTERY_MAX_PLAUSIBLE_V = 4.5
+# 16 mẫu trong 1 lần đo lệch nhau quá mức này = nhiễu/thả nổi -> "không rõ"
+BATTERY_MAX_SPREAD_V = 0.4
+BATTERY_AVERAGE_COUNT = 5  # trung bình trượt 5 lần đo (~25 s)
 
 # (điện áp, %) ước lượng cho LiPo 1 cell (3.7V danh định) khi xả nhẹ.
 # Chỉnh lại bằng đồng hồ vạn năng nếu sai lệch nhiều.
@@ -65,6 +115,24 @@ BATTERY_LIPO_CURVE = (
     (3.75, 25), (3.73, 20), (3.71, 15), (3.69, 10), (3.61, 5),
     (3.27, 0),
 )
+
+LOOP_SLEEP_MS = 100
+LOOP_ERROR_LOG_INTERVAL_MS = 30_000
+# Lỗi liên tiếp ở phần alarm/BLE quá bấy nhiêu vòng -> để main.py xử lý
+# (reset/safe mode). Đang chạy thử bản OTA thì ngưỡng thấp để rollback sớm.
+MAX_CONSECUTIVE_LOOP_ERRORS = 300
+MAX_TRIAL_LOOP_ERRORS = 10
+
+# Kiểm tra epoch của MicroPython: rp2 >= 1.22 dùng 1970, bản cũ dùng 2000.
+# Timestamp từ app là Unix (1970) nên bù chênh lệch nếu firmware dùng 2000.
+EPOCH_2000_DELTA = 946684800
+try:
+    EPOCH_DELTA = 0 if time.gmtime(0)[0] == 1970 else EPOCH_2000_DELTA
+except Exception:
+    EPOCH_DELTA = 0
+# Timestamp hợp lệ: 2020-01-01 .. 2099-12-31 (DS1302 chỉ lưu năm 2000-2099)
+MIN_VALID_UNIX_SECONDS = 1577836800
+MAX_VALID_UNIX_SECONDS = 4102444799
 
 # ---------- OUTPUT ----------
 led = Pin(LED_PIN, Pin.OUT, value=0)
@@ -80,16 +148,98 @@ def buzzer_on():
 def buzzer_off():
     buzzer.value(0)
 
-# ---------- OLED ----------
-i2c = I2C(
-    OLED_I2C_ID,
-    sda=Pin(OLED_SDA_PIN),
-    scl=Pin(OLED_SCL_PIN),
-    freq=400000,
-)
 
-oled = sh1106.SH1106_I2C(128, 64, i2c)
-oled.flip(180)
+# ---------- LOG ----------
+_last_error_log_ms = {}  # nơi lỗi -> ticks lần log gần nhất
+
+
+def log_error(where, err, persist=True):
+    """In lỗi; ghi file lỗi (ota.log_error) tối đa 1 lần / 30 s cho mỗi nơi
+    lỗi để không spam USB/mòn flash khi lỗi lặp lại mỗi vòng."""
+
+    now = time.ticks_ms()
+    last = _last_error_log_ms.get(where)
+    if last is not None and time.ticks_diff(now, last) < LOOP_ERROR_LOG_INTERVAL_MS:
+        return
+    _last_error_log_ms[where] = now
+    print("Error in", where, ":", repr(err))
+    if persist:
+        try:
+            ota.log_error(err)
+        except Exception:
+            pass
+
+
+# ---------- OLED ----------
+class _NullDisplay:
+    """OLED hỏng/không có: mọi lệnh vẽ thành no-op để alarm vẫn chạy."""
+
+    def __getattr__(self, name):
+        return _noop
+
+
+def _noop(*args, **kwargs):
+    return None
+
+
+oled = _NullDisplay()
+display_ok = False
+display_retry_at_ms = None
+
+
+def init_display():
+    global oled
+    global display_ok
+    global display_retry_at_ms
+    global last_rendered_second
+
+    try:
+        if sh1106 is None:
+            raise OSError("no sh1106 driver")
+        if isinstance(oled, _NullDisplay):
+            i2c = I2C(
+                OLED_I2C_ID,
+                sda=Pin(OLED_SDA_PIN),
+                scl=Pin(OLED_SCL_PIN),
+                freq=400000,
+            )
+            display = sh1106.SH1106_I2C(128, 64, i2c)
+        else:
+            # Dùng lại object cũ (không cấp phát framebuffer mới)
+            display = oled
+            display.init_display()
+        display.flip(180)
+        oled = display
+        display_ok = True
+        display_retry_at_ms = None
+        last_rendered_second = -1
+        request_render()
+    except Exception as err:
+        display_ok = False
+        display_retry_at_ms = time.ticks_add(time.ticks_ms(), DISPLAY_RETRY_MS)
+        log_error("display init", err, persist=False)
+
+
+def _display_ready():
+    if display_ok:
+        return True
+    if (
+        display_retry_at_ms is not None
+        and time.ticks_diff(time.ticks_ms(), display_retry_at_ms) < 0
+    ):
+        return False
+    init_display()
+    return display_ok
+
+
+def _display_failed(err):
+    global display_ok
+    global display_retry_at_ms
+
+    display_ok = False
+    display_retry_at_ms = time.ticks_add(time.ticks_ms(), DISPLAY_RETRY_MS)
+    log_error("display", err, persist=False)
+
 
 # ---------- RTC ----------
 rtc = DS1302(
@@ -103,13 +253,21 @@ battery_adc = ADC(BATTERY_ADC_PIN)
 
 
 def read_battery_voltage(samples=16):
-    """Đọc điện áp pin thật (đã bù lại hệ số chia của cầu phân áp)."""
+    """Đọc điện áp pin thật (đã bù hệ số chia). Trả về (trung bình, độ lệch max-min)."""
 
     total = 0
+    low = 65535
+    high = 0
     for _ in range(samples):
-        total += battery_adc.read_u16()
+        value = battery_adc.read_u16()
+        total += value
+        if value < low:
+            low = value
+        if value > high:
+            high = value
 
-    return total / samples / 65535 * 3.3 * BATTERY_VOLTAGE_DIVIDER
+    scale = 3.3 * BATTERY_VOLTAGE_DIVIDER / 65535
+    return total / samples * scale, (high - low) * scale
 
 
 def battery_voltage_to_percent(voltage):
@@ -129,53 +287,92 @@ def battery_voltage_to_percent(voltage):
     return 0
 
 
+battery_voltage_samples = []
+
+
 def read_battery_percent():
+    """% pin (trung bình trượt) hoặc None nếu không đo được/không hợp lý."""
+
     try:
-        return battery_voltage_to_percent(read_battery_voltage())
+        voltage, spread = read_battery_voltage()
     except Exception as err:
         print("Failed to read battery:", err)
+        battery_voltage_samples.clear()
         return None
+
+    if (
+        voltage < BATTERY_MIN_PLAUSIBLE_V
+        or voltage > BATTERY_MAX_PLAUSIBLE_V
+        or spread > BATTERY_MAX_SPREAD_V
+    ):
+        # Chân thả nổi (chưa hàn cầu phân áp) hoặc nhiễu -> không hiện icon
+        battery_voltage_samples.clear()
+        return None
+
+    battery_voltage_samples.append(voltage)
+    if len(battery_voltage_samples) > BATTERY_AVERAGE_COUNT:
+        del battery_voltage_samples[0]
+
+    average = sum(battery_voltage_samples) / len(battery_voltage_samples)
+    return battery_voltage_to_percent(average)
 
 
 # ---------- STATE ----------
 is_connected = False
 
 # True khi DS1302 đang giữ giờ tin cậy (đã từng SETTING_TIME và pin RTC
-# chưa từng hết). Giờ thực tế luôn được đọc trực tiếp từ chip, không giữ
-# bằng ticks_ms như trước nữa.
+# chưa từng hết). Giờ thực tế đọc từ chip; chip đọc lỗi thì dùng giờ tốt
+# gần nhất + ticks_ms.
 clock_is_set = False
 timezone_offset_minutes = DEFAULT_TIMEZONE_OFFSET_MINUTES
 last_rendered_second = -1
+render_requested = True
+
+rtc_last_good_seconds = None   # epoch (của firmware) lần đọc RTC tốt gần nhất
+rtc_last_good_ticks_ms = 0
+rtc_fail_count = 0
+rtc_error = False
 
 alarm_times = []          # [(17, 30), (18, 0), ...] - đã sort, dùng để trigger/next-alarm
 # Vị trí GỐC trong mảng "time" gửi lên quyết định buổi, vd time[0]=morning,
 # time[1]=noon, time[2]=evening - bất kể sau đó có sort lại theo giờ hay không.
-# {"HH:MM": "morning" | "noon" | "evening"}
-alarm_period_by_text = {}
+# Hai buổi cùng giờ -> cả hai buổi: {"HH:MM": ["morning", "noon"]}
+alarm_periods_by_text = {}
+alarm_duration_ms = DEFAULT_ALARM_DURATION_MS
+# Ngày (giờ địa phương) mỗi mốc đã kêu: {"HH:MM": "YYYY-MM-DD"}. Lưu xuống
+# flash để reboot trong phút alarm không kêu lại, reboot qua phút alarm thì
+# kêu bù (trong ALARM_CATCHUP_MINUTES).
+alarm_last_fired = {}
 alarm_is_active = False
 alarm_started_at_ticks_ms = 0
-alarm_duration_ms = DEFAULT_ALARM_DURATION_MS
-last_triggered_alarm_key = None
 last_buzzer_toggle_ms = 0
 buzzer_level = 0
-current_alarm_period = None  # "morning" | "noon" | "evening" khi alarm đang kêu
+current_alarm_periods = []  # các buổi của alarm đang kêu
+pending_alarms = []         # alarm đến hạn khi alarm khác đang kêu -> kêu tiếp sau
 
-battery_percent = None  # None cho đến lần đọc đầu tiên
-last_battery_read_ms = 0
+battery_percent = None  # None = chưa đo được / không rõ
+last_battery_read_ms = None
 
-DAY_PERIODS = ("morning", "noon", "evening")
 # Nhãn hiển thị cho dòng thông báo trên OLED (rút gọn để vừa 16 ký tự/dòng)
 DAY_PERIOD_LABELS = {
     "morning": "morning",
     "noon": "noon",
     "evening": "evening",
 }
+DAY_PERIOD_SHORT_LABELS = {
+    "morning": "morn",
+    "noon": "noon",
+    "evening": "eve",
+}
 
 # [{"name": "Drug #1", "morning": 3, "noon": 1, "evening": 1}, ...]
 drug_slots = []
 
-# Ghép các chunk BLE do MTU chia nhỏ
-ble_rx_buffer = ""
+# True khi STATE_FILE hiện tại là bản tốt (đọc được lúc boot hoặc do mình ghi)
+# -> được phép chuyển nó thành .bak trước khi ghi bản mới.
+state_file_good = False
+
+ble = None
 
 
 def set_outputs_off():
@@ -188,11 +385,18 @@ def set_outputs_off():
     buzzer_level = 0
 
 
-def update_pill_slot_leds(period):
-    """Bật LED của slot có thuốc (số lượng >= 1) cho đúng buổi alarm."""
+def slot_quantity(slot, periods):
+    total = 0
+    for period in periods:
+        total += slot.get(period, 0)
+    return total
+
+
+def update_pill_slot_leds(periods):
+    """Bật LED của slot có thuốc (số lượng >= 1) ở BẤT KỲ buổi nào của alarm."""
 
     for index, slot_led in enumerate(pill_slot_leds):
-        qty = drug_slots[index].get(period, 0) if index < len(drug_slots) else 0
+        qty = slot_quantity(drug_slots[index], periods) if index < len(drug_slots) else 0
         slot_led.value(1 if qty >= 1 else 0)
 
 
@@ -236,18 +440,19 @@ def draw_battery_icon(x, y, fill_px):
 
 
 def draw_battery_row(y=BATTERY_ROW_Y):
-    """Vẽ 3 icon pin; tổng phần ruột được tô tỉ lệ với % pin."""
+    """Vẽ 3 icon pin; tổng phần ruột được tô tỉ lệ với % pin.
+    Không rõ % pin (không có cầu phân áp/nhiễu) -> không vẽ icon."""
+
+    if battery_percent is None:
+        return
 
     total_px = BATTERY_ICON_COUNT * BATTERY_ICON_INNER_W
 
-    if battery_percent is None:
-        filled_px = 0
-    else:
-        percent = max(0, min(100, battery_percent))
-        filled_px = (percent * total_px + 50) // 100
-        # pin còn >0% thì vẫn hiện ít nhất 1 vạch
-        if percent > 0 and filled_px == 0:
-            filled_px = 1
+    percent = max(0, min(100, battery_percent))
+    filled_px = (percent * total_px + 50) // 100
+    # pin còn >0% thì vẫn hiện ít nhất 1 vạch
+    if percent > 0 and filled_px == 0:
+        filled_px = 1
 
     # Căn phải
     x = OLED_WIDTH - BATTERY_ROW_W
@@ -266,178 +471,280 @@ def draw_header():
 
 
 def show_message(msg, show_battery=False):
-    """show_battery=True: dòng đầu là header (PillAlert + pin), msg bắt đầu từ dòng 2."""
+    """show_battery=True: dòng đầu là header (PillAlert + pin), msg bắt đầu từ dòng 2.
 
-    oled.fill(0)
+    Không bao giờ raise: OLED lỗi I2C chỉ được ghi log và thử lại sau."""
 
-    msg = str(msg)
-    msg = msg.replace("\r\n", "\n")
-    msg = msg.replace("\\n", "\n")
+    if not _display_ready():
+        return
 
-    lines = msg.split("\n")
+    try:
+        oled.fill(0)
 
-    y = OLED_Y_OFFSET
-    max_lines = 6
-    if show_battery:
-        draw_header()
-        y = OLED_Y_OFFSET + 10
-        max_lines = 5
+        msg = str(msg)
+        msg = msg.replace("\r\n", "\n")
+        msg = msg.replace("\\n", "\n")
 
-    for line in lines[:max_lines]:
-        oled.text(line[:16], 0, y)
-        y += 10
+        lines = msg.split("\n")
 
-    oled.show()
+        y = OLED_Y_OFFSET
+        max_lines = 6
+        if show_battery:
+            draw_header()
+            y = OLED_Y_OFFSET + 10
+            max_lines = 5
+
+        for line in lines[:max_lines]:
+            oled.text(to_ascii(line)[:16], 0, y)
+            y += 10
+
+        oled.show()
+    except Exception as err:
+        _display_failed(err)
 
 
 def show_waiting():
     show_message("\nWaiting...", show_battery=True)
 
 
-def show_connected():
-    global is_connected
-
-    is_connected = True
-    render_screen(force=True)
+def request_render():
+    global render_requested
+    render_requested = True
 
 
-def on_disconnect():
-    global is_connected
-    global ble_rx_buffer
-
-    is_connected = False
-    ble_rx_buffer = ""
-    render_screen(force=True)
+# ---------- TIME ----------
 
 
-def decode_ble_message(raw_message):
-    """Decode Base64 hoặc JSON thuần."""
+def _rtc_tuple_to_seconds(dt):
+    year, month, day, hour, minute, second = dt[0], dt[1], dt[2], dt[3], dt[4], dt[5]
+    return time.mktime((year, month, day, hour, minute, second, 0, 0))
 
-    text = raw_message.strip()
 
-    # JSON thuần
-    if text.startswith("{"):
-        return ujson.loads(text)
+def read_utc_seconds():
+    """Giây UTC (epoch của firmware) từ DS1302. Đọc lỗi -> giờ tốt gần nhất +
+    ticks_ms; chưa từng đọc được -> None."""
 
-    # Base64: btoa(JSON.stringify(message))
-    decoded = ubinascii.a2b_base64(text)
-    json_text = decoded.decode("utf-8")
-    return ujson.loads(json_text)
+    global rtc_last_good_seconds
+    global rtc_last_good_ticks_ms
+    global rtc_fail_count
+    global rtc_error
+
+    now_ticks = time.ticks_ms()
+    try:
+        seconds = _rtc_tuple_to_seconds(rtc.get_datetime())
+    except Exception as err:
+        rtc_fail_count += 1
+        if rtc_fail_count >= RTC_ERROR_THRESHOLD and not rtc_error:
+            rtc_error = True
+            request_render()
+            log_error("rtc", err)
+        if rtc_last_good_seconds is None:
+            return None
+        return rtc_last_good_seconds + time.ticks_diff(now_ticks, rtc_last_good_ticks_ms) // 1000
+
+    rtc_last_good_seconds = seconds
+    rtc_last_good_ticks_ms = now_ticks
+    rtc_fail_count = 0
+    if rtc_error:
+        rtc_error = False
+        request_render()
+    return seconds
+
+
+def read_local_seconds():
+    """Giây giờ địa phương hiện tại hoặc None nếu chưa có giờ tin cậy."""
+
+    if not clock_is_set:
+        return None
+    utc_seconds = read_utc_seconds()
+    if utc_seconds is None:
+        return None
+    return utc_seconds + timezone_offset_minutes * 60
+
+
+def get_local_datetime():
+    local_seconds = read_local_seconds()
+    if local_seconds is None:
+        raise OSError("Clock not available")
+    return time.gmtime(local_seconds)
 
 
 def set_board_time(timestamp_ms, offset_minutes=None):
     global clock_is_set
     global timezone_offset_minutes
     global last_rendered_second
+    global rtc_last_good_seconds
+    global rtc_last_good_ticks_ms
 
+    # Kiểm tra hết trước khi ghi bất cứ thứ gì
     if timestamp_ms is None:
         raise ValueError("Missing timestamp")
 
-    timestamp_ms = int(timestamp_ms)
+    timestamp_ms = to_int(timestamp_ms, "timestamp")
+    unix_seconds = timestamp_ms // 1000
 
-    if timestamp_ms <= 0:
+    if not MIN_VALID_UNIX_SECONDS <= unix_seconds <= MAX_VALID_UNIX_SECONDS:
         raise ValueError("Invalid timestamp")
 
-    if offset_minutes is not None:
-        timezone_offset_minutes = int(offset_minutes)
+    offset_minutes = validate_timezone_offset(offset_minutes)
 
     # DS1302 lưu giờ UTC (dạng lịch), offset múi giờ chỉ áp dụng lúc hiển thị.
-    year, month, day, hour, minute, second, weekday, _ = time.gmtime(
-        timestamp_ms // 1000
-    )
-    rtc.set_datetime((year, month, day, hour, minute, second, weekday + 1))
-    rtc.clear_lost_power_flag()
+    board_seconds = unix_seconds - EPOCH_DELTA
+    year, month, day, hour, minute, second, weekday, _ = time.gmtime(board_seconds)
+    rtc_write_error = None
+    try:
+        rtc.set_datetime((year, month, day, hour, minute, second, weekday + 1))
+        rtc.clear_lost_power_flag()
+        # Đọc lại để chắc chip đã nhận giờ (bit-bang có thể ghi hỏng)
+        read_back = _rtc_tuple_to_seconds(rtc.get_datetime())
+        if abs(read_back - board_seconds) > 2:
+            rtc_write_error = "RTC write mismatch"
+    except Exception as err:
+        rtc_write_error = "RTC write failed: {}".format(err)
 
+    # Kể cả khi RTC hỏng: dùng giờ điện thoại + ticks_ms cho tới lần reboot sau
+    rtc_last_good_seconds = board_seconds
+    rtc_last_good_ticks_ms = time.ticks_ms()
     clock_is_set = True
     last_rendered_second = -1
+    request_render()
 
     print(
         "Clock synchronized:",
         timestamp_ms,
         "offset:",
-        timezone_offset_minutes,
+        offset_minutes,
     )
 
-    save_persisted_state()
+    # Chỉ ghi flash khi offset thực sự đổi
+    # (lưu flash lỗi: vẫn dùng offset mới trong RAM vì giờ đã được đặt, báo ok:false)
+    if offset_minutes is not None and offset_minutes != timezone_offset_minutes:
+        timezone_offset_minutes = offset_minutes
+        if not save_persisted_state():
+            raise OSError("Failed to save state")
+
+    if rtc_write_error:
+        raise OSError(rtc_write_error)
 
 
-def get_local_datetime():
-    year, month, day, hour, minute, second, weekday = rtc.get_datetime()
+def set_alarm_times(values, duration_seconds=None, drugslot_values=None, offset_minutes=None):
+    """Kiểm tra TOÀN BỘ kế hoạch vào biến cục bộ rồi mới gán một lượt: kế
+    hoạch sai không được áp dụng một phần (và trả ACK ok:false)."""
 
-    utc_epoch_seconds = time.mktime(
-        (year, month, day, hour, minute, second, weekday - 1, 0)
+    global alarm_times
+    global alarm_periods_by_text
+    global alarm_duration_ms
+    global drug_slots
+    global timezone_offset_minutes
+    global alarm_last_fired
+    global last_rendered_second
+
+    new_times, new_periods = build_alarm_plan(values)
+
+    new_duration_ms = alarm_duration_ms
+    if duration_seconds is not None:
+        new_duration_ms = validate_duration_ms(duration_seconds)
+
+    new_drug_slots = drug_slots
+    if drugslot_values is not None:
+        new_drug_slots = normalize_drug_slots(drugslot_values)
+
+    new_offset = validate_timezone_offset(offset_minutes)
+    if new_offset is None:
+        new_offset = timezone_offset_minutes
+
+    # Mốc MỚI thêm vào mà giờ đã qua (trong cửa sổ kêu bù) thì không kêu bù
+    # ngay lúc lưu; mốc trùng phút hiện tại vẫn kêu như trước. Mốc cũ đã kêu
+    # hôm nay giữ nguyên alarm_last_fired -> lưu lại trong phút alarm không kêu lại.
+    new_last_fired = dict(alarm_last_fired)
+    if clock_is_set:
+        utc_seconds = read_utc_seconds()
+        if utc_seconds is not None:
+            local_seconds = utc_seconds + new_offset * 60
+            now_minutes = minute_of_day(local_seconds)
+            for hour, minute in new_times:
+                if (hour, minute) in alarm_times:
+                    continue
+                diff = alarm_minutes_ago(hour, minute, now_minutes)
+                if 0 < diff < ALARM_CATCHUP_MINUTES:
+                    new_last_fired[format_hhmm(hour, minute)] = alarm_day(diff, local_seconds)
+
+    old = (
+        alarm_times, alarm_periods_by_text, alarm_duration_ms,
+        drug_slots, timezone_offset_minutes, alarm_last_fired,
     )
-    local_epoch_seconds = utc_epoch_seconds + timezone_offset_minutes * 60
 
-    return time.gmtime(local_epoch_seconds)
+    alarm_times = new_times
+    alarm_periods_by_text = new_periods
+    alarm_duration_ms = new_duration_ms
+    drug_slots = new_drug_slots
+    timezone_offset_minutes = new_offset
+    alarm_last_fired = new_last_fired
 
+    if not save_persisted_state():
+        (
+            alarm_times, alarm_periods_by_text, alarm_duration_ms,
+            drug_slots, timezone_offset_minutes, alarm_last_fired,
+        ) = old
+        raise OSError("Failed to save state")
 
-def parse_alarm_time(value):
-    if not isinstance(value, str):
-        raise ValueError("Alarm time must be HH:MM")
+    last_rendered_second = -1
+    request_render()
 
-    parts = value.strip().split(":")
-    if len(parts) != 2:
-        raise ValueError("Invalid alarm time: " + value)
-
-    hour = int(parts[0])
-    minute = int(parts[1])
-
-    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
-        raise ValueError("Invalid alarm time: " + value)
-
-    return hour, minute
-
-
-def format_hhmm(hour, minute):
-    return "{:02d}:{:02d}".format(hour, minute)
-
-
-def parse_alarm_time_list(values):
-    """Parse danh sách chuỗi "HH:MM" -> list (hour, minute) đã dedupe + sort."""
-
-    return sorted(set(parse_alarm_time(value) for value in values))
+    print(
+        "Alarm times updated:",
+        [format_hhmm(hour, minute) for hour, minute in alarm_times],
+        "periods:",
+        alarm_periods_by_text,
+        "duration_ms:",
+        alarm_duration_ms,
+        "drug_slots:",
+        len(drug_slots),
+    )
 
 
-def normalize_drug_slots(values):
-    if not isinstance(values, list):
-        raise ValueError("drugslot must be an array")
+# ---------- PERSISTED STATE ----------
 
-    normalized = []
+def _replace_file(src, dst):
+    try:
+        os.rename(src, dst)
+    except OSError:
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+        os.rename(src, dst)
 
-    for item in values:
-        if not isinstance(item, dict):
-            raise ValueError("Invalid drugslot item")
 
-        name = item.get("name")
-        if not isinstance(name, str) or not name:
-            raise ValueError("drugslot item missing name")
-
-        normalized.append({
-            "name": name,
-            "morning": int(item.get("morning") or 0),
-            "noon": int(item.get("noon") or 0),
-            "evening": int(item.get("evening") or 0),
-        })
-
-    return normalized
+def _read_state_file(path):
+    try:
+        with open(path, "r") as f:
+            state = ujson.load(f)
+        return state if isinstance(state, dict) else None
+    except Exception:
+        return None
 
 
 def load_persisted_state():
     """Đọc lại alarm/drugslot đã lưu và kiểm tra giờ RTC để không mất dữ liệu
     sau khi reload/mất điện.
 
+    Thử lần lượt: file chính -> file tạm (mất điện giữa 2 lần rename) -> .bak.
+    File hỏng thì dùng mặc định nhưng KHÔNG ghi đè .bak tốt (state_file_good).
+
     Lưu ý: giờ thực tế do DS1302 giữ (có pin backup riêng) nên vẫn đúng qua
     các lần mất điện của board, miễn pin RTC còn sống. Nếu pin RTC hết/chưa
-    lắp, chip tự báo qua cờ OSF và board sẽ coi như chưa từng SETTING_TIME.
+    lắp, chip tự báo qua cờ CH/byte RAM và board coi như chưa từng SETTING_TIME.
     """
 
     global clock_is_set
     global timezone_offset_minutes
     global alarm_times
-    global alarm_period_by_text
+    global alarm_periods_by_text
     global alarm_duration_ms
     global drug_slots
+    global alarm_last_fired
+    global state_file_good
 
     try:
         clock_is_set = not rtc.lost_power()
@@ -445,103 +752,66 @@ def load_persisted_state():
         print("Failed to read RTC status:", err)
         clock_is_set = False
 
-    try:
-        with open(STATE_FILE, "r") as f:
-            state = ujson.load(f)
-    except (OSError, ValueError):
-        print("No persisted state found, using defaults")
-        return
+    for path in (STATE_FILE, STATE_TMP_FILE, STATE_BAK_FILE):
+        state = _read_state_file(path)
+        if state is None:
+            continue
+        try:
+            plan = plan_from_state(state)
+        except Exception as err:
+            print("Invalid persisted state in", path, ":", err)
+            continue
 
-    try:
-        alarm_times = parse_alarm_time_list(state.get("alarm_time_texts", []))
+        (
+            alarm_times, alarm_periods_by_text, alarm_duration_ms,
+            drug_slots, timezone_offset_minutes, alarm_last_fired,
+        ) = plan
+        state_file_good = path == STATE_FILE
+        print("Loaded persisted state from", path)
+        return True
 
-        alarm_period_by_text = state.get("alarm_period_by_text", {})
-
-        alarm_duration_ms = int(
-            state.get("alarm_duration_ms", DEFAULT_ALARM_DURATION_MS)
-        )
-
-        drug_slots = normalize_drug_slots(state.get("drug_slots", []))
-
-        timezone_offset_minutes = int(
-            state.get("timezone_offset_minutes", timezone_offset_minutes)
-        )
-
-        print("Loaded persisted state:", state)
-    except Exception as err:
-        print("Failed to apply persisted state:", err)
+    print("No persisted state found, using defaults")
+    return False
 
 
 def save_persisted_state():
+    """Ghi file tạm rồi rename (không bao giờ để file chính bị cắt dở). Trả về True/False."""
+
+    global state_file_good
+
     state = {
         "alarm_time_texts": [
             format_hhmm(hour, minute) for hour, minute in alarm_times
         ],
-        "alarm_period_by_text": alarm_period_by_text,
+        # Định dạng cũ (1 buổi/mốc) giữ lại để firmware cũ (sau rollback) đọc được
+        "alarm_period_by_text": {
+            text: periods[0] for text, periods in alarm_periods_by_text.items() if periods
+        },
+        "alarm_periods_by_text": alarm_periods_by_text,
         "alarm_duration_ms": alarm_duration_ms,
         "drug_slots": drug_slots,
         "timezone_offset_minutes": timezone_offset_minutes,
+        "last_fired": alarm_last_fired,
     }
 
     try:
-        with open(STATE_FILE, "w") as f:
+        with open(STATE_TMP_FILE, "w") as f:
             ujson.dump(state, f)
-        print("State saved:", state)
+        if state_file_good:
+            try:
+                _replace_file(STATE_FILE, STATE_BAK_FILE)
+            except OSError:
+                pass
+        _replace_file(STATE_TMP_FILE, STATE_FILE)
+        state_file_good = True
+        print("State saved")
+        return True
     except Exception as err:
-        print("Failed to save state:", err)
+        log_error("save state", err)
+        return False
 
 
-def set_alarm_times(values, duration_seconds=None, drugslot_values=None):
-    global alarm_times
-    global alarm_period_by_text
-    global alarm_duration_ms
-    global drug_slots
-    global last_triggered_alarm_key
-    global last_rendered_second
-
-    if not isinstance(values, list):
-        raise ValueError("time must be an array")
-
-    if duration_seconds is not None:
-        duration_seconds = int(duration_seconds)
-        if duration_seconds <= 0:
-            raise ValueError("durationSeconds must be greater than 0")
-        alarm_duration_ms = duration_seconds * 1000
-
-    parsed_values = [parse_alarm_time(value) for value in values]
-
-    # Vị trí GỐC trong "values" quyết định buổi: values[0]=morning,
-    # values[1]=noon, values[2]=evening (lặp lại nếu có hơn 3 phần tử).
-    # KHÔNG dựa vào thứ tự sau khi sort theo giờ.
-    alarm_period_by_text = {
-        format_hhmm(hour, minute): DAY_PERIODS[index % len(DAY_PERIODS)]
-        for index, (hour, minute) in enumerate(parsed_values)
-    }
-
-    # Không lưu giờ trùng nhau
-    alarm_times = sorted(set(parsed_values))
-
-    if drugslot_values is not None:
-        drug_slots = normalize_drug_slots(drugslot_values)
-
-    last_triggered_alarm_key = None
-    last_rendered_second = -1
-
-    print(
-        "Alarm times updated:",
-        [format_hhmm(hour, minute) for hour, minute in alarm_times],
-        "period_by_text:",
-        alarm_period_by_text,
-        "duration_ms:",
-        alarm_duration_ms,
-        "drug_slots:",
-        drug_slots,
-    )
-
-    save_persisted_state()
-
-    render_screen(force=True)
-
+# ---------- ALARM ----------
 
 def get_next_alarm_text(hour, minute):
     if not alarm_times:
@@ -561,88 +831,137 @@ def get_next_alarm_text(hour, minute):
     return format_hhmm(*alarm_times[0])
 
 
-def update_alarm_outputs():
+def periods_for_alarm(hour, minute):
+    text = format_hhmm(hour, minute)
+    periods = alarm_periods_by_text.get(text)
+    if periods:
+        return list(periods)
+    # Thiếu thông tin buổi (state rất cũ) -> theo vị trí sau khi sort
+    if (hour, minute) in alarm_times:
+        return [DAY_PERIODS[alarm_times.index((hour, minute)) % len(DAY_PERIODS)]]
+    return []
+
+
+def find_due_alarms(local_seconds):
+    """[(hour, minute, ngày)] các mốc đến hạn (trong cửa sổ kêu bù) chưa kêu."""
+
+    due = []
+    now_minutes = minute_of_day(local_seconds)
+    for hour, minute in alarm_times:
+        diff = alarm_minutes_ago(hour, minute, now_minutes)
+        if diff >= ALARM_CATCHUP_MINUTES:
+            continue
+        day = alarm_day(diff, local_seconds)
+        if alarm_last_fired.get(format_hhmm(hour, minute)) == day:
+            continue
+        due.append((hour, minute, day))
+    return due
+
+
+def _prune_last_fired(local_seconds):
+    keep = (
+        format_date(time.gmtime(local_seconds)),
+        format_date(time.gmtime(local_seconds - 24 * 3600)),
+    )
+    for text in list(alarm_last_fired.keys()):
+        if alarm_last_fired[text] not in keep:
+            del alarm_last_fired[text]
+
+
+def start_alarm(periods, now_ticks):
     global alarm_is_active
     global alarm_started_at_ticks_ms
-    global last_triggered_alarm_key
     global last_buzzer_toggle_ms
     global buzzer_level
     global last_rendered_second
-    global current_alarm_period
+    global current_alarm_periods
 
-    now_ticks = time.ticks_ms()
-
-    # Nếu alarm đang chạy, tự tắt khi hết thời lượng cấu hình.
-    if alarm_is_active:
-        elapsed_ms = time.ticks_diff(now_ticks, alarm_started_at_ticks_ms)
-        if elapsed_ms >= alarm_duration_ms:
-            alarm_is_active = False
-            current_alarm_period = None
-            set_outputs_off()
-            last_rendered_second = -1
-            print("ALARM OFF - duration reached")
-            render_screen(force=True)
-            return
-
-        # LED sáng liên tục, buzzer kêu ngắt quãng.
-        led.value(1)
-        if time.ticks_diff(now_ticks, last_buzzer_toggle_ms) >= BUZZER_TOGGLE_INTERVAL_MS:
-            buzzer_level = 0 if buzzer_level else 1
-            if buzzer_level:
-                buzzer_on()
-            else:
-                buzzer_off()
-            last_buzzer_toggle_ms = now_ticks
-        return
-
-    set_outputs_off()
-
-    if not clock_is_set or not alarm_times:
-        return
-
-    date_time = get_local_datetime()
-    year, month, day = date_time[0], date_time[1], date_time[2]
-    current_hour = date_time[3]
-    current_minute = date_time[4]
-
-    if (current_hour, current_minute) not in alarm_times:
-        return
-
-    # Mỗi mốc alarm chỉ được kích hoạt một lần trong ngày.
-    alarm_key = "{:04d}-{:02d}-{:02d}-{:02d}:{:02d}".format(
-        year, month, day, current_hour, current_minute
-    )
-    if alarm_key == last_triggered_alarm_key:
-        return
-
-    last_triggered_alarm_key = alarm_key
     alarm_is_active = True
     alarm_started_at_ticks_ms = now_ticks
     last_buzzer_toggle_ms = now_ticks
+    current_alarm_periods = periods
     buzzer_level = 1
     led.value(1)
     buzzer_on()
+    update_pill_slot_leds(periods)
     last_rendered_second = -1
-
-    # Buổi (morning/noon/evening) lấy theo VỊ TRÍ GỐC mà app đã gửi cho
-    # đúng mốc giờ này (values[0]=morning, values[1]=noon, values[2]=evening),
-    # bất kể alarm_times đã bị sắp xếp lại theo giờ hay chưa.
-    alarm_text = format_hhmm(current_hour, current_minute)
-    current_alarm_period = alarm_period_by_text.get(
-        alarm_text, DAY_PERIODS[alarm_times.index((current_hour, current_minute)) % len(DAY_PERIODS)]
-    )
-
-    update_pill_slot_leds(current_alarm_period)
+    request_render()
 
     print(
         "ALARM ON - duration_ms:", alarm_duration_ms,
-        "period:", current_alarm_period,
+        "periods:", periods,
     )
-    render_screen(force=True)
 
 
-def update_battery_state():
-    """Đọc lại % pin mỗi BATTERY_READ_INTERVAL_MS, không đọc mỗi vòng lặp."""
+def stop_alarm():
+    global alarm_is_active
+    global current_alarm_periods
+    global last_rendered_second
+
+    alarm_is_active = False
+    current_alarm_periods = []
+    set_outputs_off()
+    last_rendered_second = -1
+    request_render()
+    print("ALARM OFF - duration reached")
+
+
+def update_alarm_outputs(local_seconds=None):
+    """Chạy buzzer/LED. Không phụ thuộc OLED (chỉ request_render)."""
+
+    global last_buzzer_toggle_ms
+    global buzzer_level
+
+    now_ticks = time.ticks_ms()
+
+    if alarm_is_active:
+        elapsed_ms = time.ticks_diff(now_ticks, alarm_started_at_ticks_ms)
+        if elapsed_ms >= alarm_duration_ms:
+            stop_alarm()
+            if pending_alarms:
+                start_alarm(pending_alarms.pop(0), now_ticks)
+        else:
+            # LED sáng liên tục, buzzer kêu ngắt quãng.
+            led.value(1)
+            if time.ticks_diff(now_ticks, last_buzzer_toggle_ms) >= BUZZER_TOGGLE_INTERVAL_MS:
+                buzzer_level = 0 if buzzer_level else 1
+                if buzzer_level:
+                    buzzer_on()
+                else:
+                    buzzer_off()
+                last_buzzer_toggle_ms = now_ticks
+    else:
+        set_outputs_off()
+
+    if not clock_is_set or local_seconds is None or not alarm_times:
+        return
+
+    due = find_due_alarms(local_seconds)
+    if not due:
+        return
+
+    # Mỗi mốc chỉ kêu 1 lần/ngày: ghi nhớ (và lưu flash) TRƯỚC khi kêu
+    periods = []
+    for hour, minute, day in due:
+        alarm_last_fired[format_hhmm(hour, minute)] = day
+        for period in periods_for_alarm(hour, minute):
+            if period not in periods:
+                periods.append(period)
+    _prune_last_fired(local_seconds)
+    save_persisted_state()
+
+    if alarm_is_active:
+        # Không làm mất alarm thứ hai: kêu tiếp khi alarm hiện tại hết giờ
+        if len(pending_alarms) < MAX_PENDING_ALARMS:
+            pending_alarms.append(periods)
+        print("ALARM queued - periods:", periods)
+    else:
+        start_alarm(periods, now_ticks)
+
+
+def update_battery_state(force=False):
+    """Đọc lại % pin mỗi BATTERY_READ_INTERVAL_MS. Bỏ qua khi buzzer/alarm
+    đang chạy (sụt áp do buzzer làm sai số đo)."""
 
     global battery_percent
     global last_battery_read_ms
@@ -650,13 +969,20 @@ def update_battery_state():
     now_ticks = time.ticks_ms()
 
     if (
-        battery_percent is not None
+        not force
+        and last_battery_read_ms is not None
         and time.ticks_diff(now_ticks, last_battery_read_ms) < BATTERY_READ_INTERVAL_MS
     ):
         return
 
+    if alarm_is_active or buzzer_level:
+        return
+
     last_battery_read_ms = now_ticks
-    battery_percent = read_battery_percent()
+    new_percent = read_battery_percent()
+    if new_percent != battery_percent:
+        battery_percent = new_percent
+        request_render()
 
 
 OLED_LINE_WIDTH = 16
@@ -684,9 +1010,10 @@ def smart_truncate(text, width):
     return text[:head_len] + text[-tail_len:]
 
 
-def format_drug_cell(slot, period, width):
-    name = slot.get("name", "")
-    qty = slot.get(period, 0)
+def format_drug_cell(slot, periods, width):
+    # Chuyển về ASCII TRƯỚC khi cắt để đếm đúng số ký tự trên OLED
+    name = to_ascii(slot.get("name", ""))
+    qty = slot_quantity(slot, periods)
     suffix = ":{}".format(qty)
 
     max_name_len = max(1, width - len(suffix))
@@ -695,16 +1022,16 @@ def format_drug_cell(slot, period, width):
     return "{}{}".format(trimmed_name, suffix)
 
 
-def build_drug_slot_lines(period):
+def build_drug_slot_lines(periods):
     """Ghép DRUG_SLOTS_PER_ROW thuốc / hàng để không tràn màn hình OLED."""
 
     lines = []
-    slots = drug_slots[:6]
+    slots = drug_slots[:MAX_DRUG_SLOTS]
 
     for i in range(0, len(slots), DRUG_SLOTS_PER_ROW):
         row_slots = slots[i:i + DRUG_SLOTS_PER_ROW]
         cells = [
-            format_drug_cell(slot, period, DRUG_CELL_WIDTH)
+            format_drug_cell(slot, periods, DRUG_CELL_WIDTH)
             for slot in row_slots
         ]
         lines.append(" ".join(cells))
@@ -712,25 +1039,53 @@ def build_drug_slot_lines(period):
     return lines
 
 
-def render_screen(force=False):
-    global last_rendered_second
+def alarm_period_label(periods):
+    if len(periods) == 1:
+        return DAY_PERIOD_LABELS.get(periods[0], "your")
+    if not periods:
+        return "your"
+    return "+".join(DAY_PERIOD_SHORT_LABELS.get(p, p) for p in periods)
 
-    if not clock_is_set:
+
+_UNSET = object()
+
+
+def render_screen(force=False, local_seconds=_UNSET):
+    global last_rendered_second
+    global render_requested
+
+    if render_requested:
+        force = True
+        render_requested = False
+
+    if local_seconds is _UNSET:
+        local_seconds = read_local_seconds()
+
+    if local_seconds is None:
+        if not force:
+            return
         alarm_summary = (
             "Alarm: " + format_hhmm(*alarm_times[0])
             if alarm_times
             else "Alarm: --:--"
         )
 
+        if clock_is_set and rtc_error:
+            status = "RTC ERROR"
+        elif rtc_error:
+            status = "RTC ERROR/unset"
+        else:
+            status = "Waiting time"
+
         show_message(
             ("Connected\n" if is_connected else "BLE: Offline\n")
-            + "Waiting time\n"
+            + status + "\n"
             + alarm_summary,
             show_battery=True,
         )
         return
 
-    date_time = get_local_datetime()
+    date_time = time.gmtime(local_seconds)
     year, month, day = date_time[0], date_time[1], date_time[2]
     hour, minute, second = date_time[3], date_time[4], date_time[5]
 
@@ -740,10 +1095,13 @@ def render_screen(force=False):
     last_rendered_second = second
 
     if alarm_is_active:
-        slot_lines = build_drug_slot_lines(current_alarm_period)
+        slot_lines = build_drug_slot_lines(current_alarm_periods)
 
         if slot_lines:
-            period_label = DAY_PERIOD_LABELS.get(current_alarm_period, "your")
+            period_label = alarm_period_label(current_alarm_periods)
+            period_line = "{} meds".format(period_label)
+            if len(period_line) > OLED_LINE_WIDTH:
+                period_line = period_label
 
             # 2 thuốc/hàng chỉ chiếm tối đa 3 dòng -> còn chỗ hiện thông báo
             # "Take your <buổi> medicines" thay vì giờ, chia thành 2 dòng
@@ -751,7 +1109,7 @@ def render_screen(force=False):
             header_lines = [
                 "*** ALARM ***",
                 "Take your",
-                "{} meds".format(period_label),
+                period_line,
             ]
             screen = "\n".join(header_lines + slot_lines)
         else:
@@ -761,7 +1119,10 @@ def render_screen(force=False):
                 "TAKE MEDICINE"
             ).format(hour, minute, second)
     else:
-        connection_text = "BLE: Connected" if is_connected else "BLE: Offline"
+        if rtc_error:
+            connection_text = "RTC ERROR"
+        else:
+            connection_text = "BLE: Connected" if is_connected else "BLE: Offline"
         next_alarm = get_next_alarm_text(hour, minute)
 
         screen = (
@@ -804,16 +1165,15 @@ def handle_setting_time(message_data, root_timestamp=None):
         offset_minutes,
     )
 
-    render_screen(force=True)
-
 
 def handle_setting_alarm_time(message_data, root_timestamp=None):
     # Chỉ cập nhật danh sách alarm, không đồng bộ lại đồng hồ.
-    values = message_data.get("time")
-    duration_seconds = message_data.get("durationSeconds")
-    drugslot_values = message_data.get("drugslot")
-
-    set_alarm_times(values, duration_seconds, drugslot_values)
+    set_alarm_times(
+        message_data.get("time"),
+        message_data.get("durationSeconds"),
+        message_data.get("drugslot"),
+        message_data.get("timezoneOffsetMinutes"),
+    )
 
 
 def handle_event(message_data, root_timestamp=None):
@@ -828,14 +1188,12 @@ def handle_event(message_data, root_timestamp=None):
     }
 
     if event_name is None:
-        print("Ignored event: missing name")
-        return
+        raise ValueError("Event missing name")
 
     handler = event_handlers.get(event_name)
 
     if handler is None:
-        print("Ignored event:", event_name)
-        return
+        raise ValueError("Unsupported event")
 
     handler(message_data, root_timestamp)
 
@@ -854,8 +1212,7 @@ def handle_data(message_data, root_timestamp=None):
     handler = data_handlers.get(data_name)
 
     if handler is None:
-        print("Ignored data:", data_name)
-        return
+        raise ValueError("Unsupported data")
 
     handler(message_data)
 
@@ -872,8 +1229,7 @@ def route_payload(payload, root_timestamp=None):
         message_data = payload.get("data")
 
     if payload_type is None:
-        print("Ignored payload: missing type")
-        return
+        raise ValueError("Payload missing type")
 
     type_handlers = {
         TYPE_EVENT: handle_event,
@@ -883,83 +1239,223 @@ def route_payload(payload, root_timestamp=None):
     handler = type_handlers.get(payload_type)
 
     if handler is None:
-        print("Ignored payload type:", payload_type)
-        return
+        raise ValueError("Unsupported payload type")
 
     handler(message_data, root_timestamp)
 
 
-def process_complete_message(encoded_message):
-    try:
-        message = decode_ble_message(encoded_message)
+# ---------- ACK ----------
 
-        print("BLE message:", message)
+
+def process_complete_message(raw_message, limit=ACK_MAX_BYTES):
+    """Xử lý 1 message hoàn chỉnh (bytes). Luôn trả về ACK (bytes), không raise."""
+
+    msg_id = None
+    try:
+        message = decode_ble_message(raw_message)
 
         if not isinstance(message, dict):
             raise ValueError("Root message must be object")
 
+        msg_id = message.get("timestamp")
+        print("BLE message id:", msg_id)
+
         route_payload(
             message.get("data"),
-            message.get("timestamp"),
+            msg_id,
         )
-
+    except MemoryError as err:
+        gc.collect()
+        print("Invalid BLE message:", repr(err))
+        return build_ack(msg_id, False, "out of memory", limit)
     except Exception as err:
-        print("Invalid BLE message:", err)
-        show_message("\nInvalid payload", show_battery=True)
+        print("Invalid BLE message:", repr(err))
+        return build_ack(msg_id, False, err, limit)
+
+    return build_ack(msg_id, True, None, limit)
 
 
-def is_complete_json(text):
-    text = text.strip()
-    return text.startswith("{") and text.endswith("}")
+def ack_limit(conn_handle):
+    # ACK được chia mẩu theo MTU trong ble.notify_data, nên chỉ cần giới hạn
+    # tổng độ dài (không cắt theo MTU-3: ACK "ok" ~45 byte vốn đã > 20).
+    return ACK_MAX_BYTES
 
 
-def on_message(chunk):
-    global ble_rx_buffer
+def send_ack(conn_handle, payload):
+    if ble is None:
+        return
+    ble.notify_data(conn_handle, payload)
 
-    chunk = str(chunk).strip()
 
-    if not chunk:
+def handle_rx_chunk(conn_handle, chunk):
+    for message in rx_feed(chunk):
+        limit = ack_limit(conn_handle)
+        if message is RX_OVERFLOW:
+            ack = build_ack(None, False, "message too long", limit)
+        else:
+            ack = process_complete_message(message, limit)
+        send_ack(conn_handle, ack)
+
+
+def process_ble_events():
+    """Main loop: lấy sự kiện IRQ đã xếp hàng và xử lý tuần tự (không race
+    với alarm/RTC vì cùng chạy trong main loop)."""
+
+    global is_connected
+
+    if ble is None:
         return
 
-    print("RX chunk:", chunk)
-    ble_rx_buffer += chunk
+    for kind, conn_handle, value in ble.take_events():
+        if kind == "w":
+            handle_rx_chunk(conn_handle, value)
+        elif kind == "c":
+            is_connected = True
+            rx_reset()
+            request_render()
+        elif kind == "d":
+            is_connected = bool(ble.connections)
+            rx_reset()
+            request_render()
+        elif kind == "o":
+            rx_reset()
 
-    print("RX buffer length:", len(ble_rx_buffer))
-
-    if len(ble_rx_buffer) > MAX_BLE_BUFFER_SIZE:
-        print("BLE buffer overflow")
-        ble_rx_buffer = ""
-        show_message("\nBuffer overflow", show_battery=True)
-        return
-
-    # JSON thuần hoàn chỉnh hoặc Base64 có padding '=' ở cuối
-    if not is_complete_json(ble_rx_buffer) and not ble_rx_buffer.endswith("="):
-        return
-
-    complete_message = ble_rx_buffer
-    ble_rx_buffer = ""
-
-    print("Complete message length:", len(complete_message))
-    process_complete_message(complete_message)
+    rx_check_idle()
 
 
-set_outputs_off()
-load_persisted_state()
-update_battery_state()  # đọc pin trước để màn hình chờ hiện đúng icon
-show_waiting()
+# ---------- MAIN LOOP ----------
 
-ble = BLEServer(
-    on_message=on_message,
-    on_connect=show_connected,
-    on_disconnect=on_disconnect,
-)
+class FatalLoopError(Exception):
+    pass
 
-while True:
-    ota.tick()
-    update_battery_state()
-    update_alarm_outputs()
-    if ota.is_active():
-        show_message("FIRMWARE UPDATE\n\n" + ota.progress_text())
-    else:
-        render_screen()
-    time.sleep_ms(100)
+
+consecutive_loop_errors = 0
+trial_loop_errors = 0
+last_ota_text = None
+
+
+def _is_trial():
+    try:
+        return ota.is_trial()
+    except Exception:
+        return False
+
+
+def handle_loop_error(where, err, critical):
+    """Ghi log (giới hạn tần suất). Lỗi critical (alarm/BLE) lặp lại quá
+    nhiều -> FatalLoopError để main.py rollback (đang trial) hoặc reset."""
+
+    global consecutive_loop_errors
+    global trial_loop_errors
+
+    if isinstance(err, MemoryError):
+        gc.collect()
+
+    log_error(where, err)
+
+    if _is_trial():
+        trial_loop_errors += 1
+        if trial_loop_errors >= MAX_TRIAL_LOOP_ERRORS:
+            raise FatalLoopError("Too many errors in trial: " + repr(err)[:60])
+
+    if critical:
+        consecutive_loop_errors += 1
+        if consecutive_loop_errors >= MAX_CONSECUTIVE_LOOP_ERRORS:
+            raise FatalLoopError("Main loop keeps failing: " + repr(err)[:60])
+
+
+def render_ota_progress():
+    global last_ota_text
+
+    text = "FIRMWARE UPDATE\n\n" + ota.progress_text()
+    if text != last_ota_text:
+        last_ota_text = text
+        show_message(text)
+
+
+def loop_once():
+    global consecutive_loop_errors
+    global last_ota_text
+
+    try:
+        ota.tick()
+    except Exception as err:
+        handle_loop_error("ota", err, False)
+
+    critical_ok = True
+    local_seconds = None
+
+    try:
+        process_ble_events()
+    except Exception as err:
+        critical_ok = False
+        handle_loop_error("ble", err, True)
+
+    # Alarm (buzzer/LED) tách riêng, không phụ thuộc OLED/pin
+    try:
+        local_seconds = read_local_seconds()
+        update_alarm_outputs(local_seconds)
+    except Exception as err:
+        critical_ok = False
+        handle_loop_error("alarm", err, True)
+
+    if critical_ok:
+        consecutive_loop_errors = 0
+
+    try:
+        update_battery_state()
+    except Exception as err:
+        handle_loop_error("battery", err, False)
+
+    try:
+        if ota.is_active():
+            render_ota_progress()
+        else:
+            if last_ota_text is not None:
+                last_ota_text = None
+                request_render()
+            render_screen(local_seconds=local_seconds)
+    except Exception as err:
+        handle_loop_error("display", err, False)
+
+
+def setup():
+    global ble
+
+    set_outputs_off()
+    init_display()
+    try:
+        load_persisted_state()
+    except Exception as err:
+        log_error("load state", err)
+    try:
+        update_battery_state(force=True)  # đọc pin trước để màn hình chờ hiện đúng icon
+    except Exception as err:
+        log_error("battery", err, persist=False)
+    show_waiting()
+
+    if BLEServer is not None:
+        try:
+            ble = BLEServer()
+        except Exception as err:
+            # Không có BLE vẫn chạy alarm theo lịch đã lưu
+            log_error("ble init", err)
+            ble = None
+
+
+def run():
+    setup()
+
+    while True:
+        try:
+            loop_once()
+        except FatalLoopError:
+            raise
+        except Exception as err:
+            handle_loop_error("loop", err, True)
+        time.sleep_ms(LOOP_SLEEP_MS)
+
+
+# Trên board: import app = chạy luôn (main.py). Trên PC (test) chỉ nạp hàm.
+if sys.implementation.name == "micropython":
+    run()

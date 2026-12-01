@@ -13,6 +13,9 @@ export type DoseRecord = {
   takenAt: string; // ISO string
   slotKey: TimeSlotKey;
   drugs: { name: string; qty: number }[];
+  /** Day (yyyy-MM-dd) of the dose this answers — differs from takenAt's day
+   * when an evening dose is confirmed after midnight. */
+  scheduledFor?: string;
 };
 
 /** How the user answered a slot for a given day. */
@@ -63,5 +66,11 @@ export const SEND_TIMEOUT_MS = 10_000;
  * one — iOS silently drops a Modal presented mid-dismissal. */
 export const MODAL_SETTLE_MS = 400;
 
-/** In-app clock tick interval. */
+/** Longest gap between in-app clock ticks (ticks are aligned to the minute). */
 export const DOSE_CHECK_INTERVAL_MS = 30_000;
+
+/** How long the "Undo" snackbar stays after answering a dose. */
+export const UNDO_SNACKBAR_MS = 5_000;
+
+/** "Send a test notification" rings this long after the tap. */
+export const TEST_REMINDER_DELAY_MS = 10_000;
