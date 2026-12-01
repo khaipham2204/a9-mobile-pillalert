@@ -38,6 +38,11 @@ export type AlarmStatus = {
 
 export type ReminderTap = { slotIndex: number; day: string };
 
+/** A reminder fired while the app is alive. `day` (yyyy-MM-dd) is the day of
+ * the dose it is for — yesterday's for a late evening re-notify. Missing on
+ * native builds older than this field. */
+export type ReminderEvent = { id: string; slotIndex: number; day?: string };
+
 type Subscription = { remove(): void };
 
 type NativeModule = {
@@ -47,11 +52,11 @@ type NativeModule = {
   // Added with the snooze / tap / status work. Optional so a JS bundle that
   // runs on an older native build degrades instead of crashing.
   getStatus?(channelId: string): Promise<AlarmStatus>;
-  snooze?(slotIndex: number, atMillis: number): Promise<boolean>;
+  snooze?(slotIndex: number, atMillis: number, day: string | null): Promise<boolean>;
   setResolvedSlots?(day: string, slots: number[]): Promise<void>;
   consumeTappedReminder?(): Promise<ReminderTap | null>;
   scheduleTest?(channelId: string, delayMs: number, title: string, body: string): Promise<number>;
-  addListener(event: "onReminder", listener: (e: { id: string; slotIndex: number }) => void): Subscription;
+  addListener(event: "onReminder", listener: (e: ReminderEvent) => void): Subscription;
   addListener(event: "onReminderTap", listener: (e: ReminderTap) => void): Subscription;
 };
 
@@ -83,15 +88,17 @@ export async function getStatus(channelId: string): Promise<AlarmStatus | null> 
 /**
  * One-shot reminder for `slotIndex` at `atMillis` through the same
  * alarm-clock path and notification tag as the daily one. Survives the app
- * being backgrounded or killed. False when unsupported / no such reminder.
+ * being backgrounded or killed. `day` is the day of the dose being snoozed
+ * (null = the slot's latest dose). False when unsupported / no such reminder.
  */
-export async function snooze(slotIndex: number, atMillis: number): Promise<boolean> {
-  return native?.snooze ? native.snooze(slotIndex, Math.round(atMillis)) : false;
+export async function snooze(slotIndex: number, atMillis: number, day: string | null = null): Promise<boolean> {
+  return native?.snooze ? native.snooze(slotIndex, Math.round(atMillis), day) : false;
 }
 
 /**
- * Today's answered slots. Native cancels their posted notification and any
- * snooze / re-notify alarm, and won't notify them again that day.
+ * The answered slots of one day (today, or yesterday after midnight); other
+ * days' answers are kept. Native cancels the posted notification and snooze /
+ * re-notify alarm of THAT day's dose only, and won't notify it again.
  */
 export async function setResolvedSlots(day: string, slots: number[]): Promise<void> {
   if (native?.setResolvedSlots) await native.setResolvedSlots(day, slots);
@@ -115,7 +122,7 @@ export async function scheduleTest(
 export const supportsNativeTest = () => typeof native?.scheduleTest === "function";
 
 /** Called when a reminder fires while the app process is alive. */
-export function addReminderListener(listener: (e: { id: string; slotIndex: number }) => void): Subscription {
+export function addReminderListener(listener: (e: ReminderEvent) => void): Subscription {
   return native?.addListener("onReminder", listener) ?? { remove() {} };
 }
 

@@ -26,7 +26,7 @@ const PLAN = [{ name: 'Slot #1', morning: 1, noon: 1, evening: 2 }];
 const types = load('components/home/types.ts');
 const logic = load('components/home/reminderLogic.ts');
 
-function homeFixture({ now, times = ['08:30', '12:30', '18:30'], plan = PLAN, slotState, firstLaunchDone = true } = {}) {
+function homeFixture({ now, times = ['08:30', '12:30', '18:30'], plan = PLAN, slotState, prevSlotState = null, firstLaunchDone = true } = {}) {
   let clock = now.getTime();
   const FakeDate = class extends Date {
     constructor(...a) { if (a.length) super(...a); else super(clock); }
@@ -48,9 +48,10 @@ function homeFixture({ now, times = ['08:30', '12:30', '18:30'], plan = PLAN, sl
     loadNotes: () => ({}),
     loadPhotos: () => ({}),
     loadSlotState: () => slotState ?? { date: dayKey(new FakeDate()), resolved: {} },
+    loadPrevSlotState: () => prevSlotState,
     loadTimes: () => times,
     minutesOfDay: (d = new FakeDate()) => d.getHours() * 60 + d.getMinutes(),
-    scheduleSnoozeReminder: async (slot, atMs) => { calls.snooze.push([slot, atMs]); },
+    scheduleSnoozeReminder: async (slot, atMs, _time, day) => { calls.snooze.push([slot, atMs, day]); },
     speakDoseReminder: (slot) => calls.speak.push(slot),
     syncAnsweredReminders: async (day, slots) => { calls.answered.push([day, [...slots]]); },
     syncSlotNotifications: async (t, a) => { calls.sync.push([[...t], [...a]]); return true; },
@@ -136,6 +137,8 @@ test('an evening alert answered after midnight is recorded for the evening it be
   assert.equal(rec.scheduledFor, '2026-11-28');
   // Today's (29th) sheet is fresh: tonight's evening dose is still to come.
   assert.deepEqual(plain(f.s()._slotState), { date: '2026-11-29', resolved: {} });
+  // The answer is kept on the 28th's sheet.
+  assert.deepEqual(plain(f.s()._prevSlotState), { date: '2026-11-28', resolved: { 2: 'taken' } });
 });
 
 test('Taken resolves the slot, tells native, and offers Undo that asks again', async () => {
@@ -178,7 +181,7 @@ test('alerts arriving behind another popup queue up and come one after another',
   f.s().openLabelPicker('Slot #1');
   for (const s of [2, 1, 2]) f.s().openDoseAlert(s);
   assert.equal(f.s().doseAlertIndex, null);
-  assert.deepEqual([...f.s()._pendingDoseAlerts], [2, 1]);
+  assert.deepEqual(plain(f.s()._pendingDoseAlerts), [{ slot: 2, date: '2026-11-28' }, { slot: 1, date: '2026-11-28' }]);
   f.s().closeLabelPicker();
   await f.flush();
   assert.equal(f.s().doseAlertIndex, 2);
@@ -215,7 +218,7 @@ test('edit mode does not block a due dose; the edit is still there afterwards', 
   f.s().openQtyPopup(0, 'noon');
   f.s().undoLastAnswer();
   assert.equal(f.s().doseAlertIndex, null);
-  assert.deepEqual([...f.s()._pendingDoseAlerts], [0]);
+  assert.deepEqual(plain(f.s()._pendingDoseAlerts), [{ slot: 0, date: '2026-11-28' }]);
 });
 
 test('time edits stay a draft until the pillbox ACKs the save; Undo restores them', async () => {
@@ -274,4 +277,124 @@ test('a notification for a dose already on screen or answered does nothing', () 
   f.s().dismissSnackbar();
   f.s().openDoseAlert(1);
   assert.equal(f.s().doseAlertIndex, null);
+});
+
+// ─── Doses that cross midnight (device test 2026-12-01/02) ──────────────────
+// Morning 23:52, Noon 23:55, Evening 23:58 on Dec 1. Morning snoozed; at
+// 23:58:21 its native snooze fires while the Evening popup is up (queued).
+
+const DEC = (h, m, s = 0, day = 1) => new Date(2026, 11, day, h, m, s);
+const LATE_TIMES = ['23:52', '23:55', '23:58'];
+
+/** Up to 00:00:41 on Dec 2, just before Evening is answered. */
+async function lateNight() {
+  const f = homeFixture({ now: DEC(23, 52, 0), times: LATE_TIMES });
+  f.s().checkDoseAlerts();
+  assert.equal(f.s().doseAlertIndex, 0);
+  f.s().snoozeDoseAlert();
+  f.setClock(DEC(23, 55, 0));
+  f.s().checkDoseAlerts();
+  assert.equal(f.s().doseAlertIndex, 1);
+  f.s().handleDoseConfirm('noon', []);
+  f.s().dismissSnackbar();
+  f.setClock(DEC(23, 58, 0));
+  f.s().checkDoseAlerts();
+  assert.equal(f.s().doseAlertIndex, 2);
+  assert.equal(f.s().doseAlertDate, '2026-12-01');
+  // Native snooze of Morning fires; the module says which day's dose it is.
+  f.setClock(DEC(23, 58, 21));
+  f.s().openDoseAlert(0, '2026-12-01');
+  assert.equal(f.s().doseAlertIndex, 2);
+  // Midnight tick.
+  f.setClock(new Date(DEC(0, 0, 0, 2).getTime() + 250));
+  f.s().checkDoseAlerts();
+  f.setClock(DEC(0, 0, 41, 2));
+  return f;
+}
+
+test('bug 1: a dose queued before midnight is answered for its own day, not today', async () => {
+  const f = await lateNight();
+  f.s().handleDoseConfirm('evening', [{ name: 'Slot #1', qty: 2 }]);
+  assert.equal(f.s().history[0].scheduledFor, '2026-12-01');
+  await f.flush();
+  // The queued Morning popup is Dec 1's morning dose.
+  assert.equal(f.s().doseAlertIndex, 0);
+  assert.equal(f.s().doseAlertDate, '2026-12-01');
+  f.s().handleDoseSkip();
+  // Dec 2's morning dose is untouched: it will still ring and be asked.
+  assert.deepEqual(plain(f.s()._slotState), { date: '2026-12-02', resolved: {} });
+  assert.deepEqual(plain(f.s()._prevSlotState), { date: '2026-12-01', resolved: { 0: 'skipped', 1: 'taken', 2: 'taken' } });
+  assert.ok(!f.calls.answered.some(([day, slots]) => day === '2026-12-02' && slots.length));
+  assert.deepEqual(f.calls.answered.at(-2), ['2026-12-01', [0, 1, 2]]);
+  assert.deepEqual(f.calls.answered.at(-1), ['2026-12-02', []]);
+  // Persisted: a restart today still knows yesterday's answers.
+  assert.deepEqual(JSON.parse(f.stored['home:slotStatePrev']), { date: '2026-12-01', resolved: { 0: 'skipped', 1: 'taken', 2: 'taken' } });
+  // Undo goes back to Dec 1's dose, still not today's.
+  f.s().undoLastAnswer();
+  assert.equal(f.s().doseAlertDate, '2026-12-01');
+  assert.equal(f.s()._prevSlotState.resolved[0], undefined);
+  assert.deepEqual(plain(f.s()._slotState), { date: '2026-12-02', resolved: {} });
+});
+
+test('bug 2: yesterday\'s answered dose is cancelled natively and never asked again', async () => {
+  const f = await lateNight();
+  f.s().handleDoseConfirm('evening', [{ name: 'Slot #1', qty: 2 }]);
+  // Native is told yesterday's answers (it cancels Dec 1's re-notify and
+  // notification only) — not just today's empty sheet.
+  assert.ok(f.calls.answered.some(([day, slots]) => day === '2026-12-01' && slots.includes(2)));
+  await f.flush();
+  f.s().handleDoseSkip(); // the queued Morning (Dec 1)
+  f.s().dismissSnackbar();
+  await f.flush();
+  // 00:08:00 — the +10 min re-notify of the 23:58 dose, with or without the
+  // day from the native module, or a tap on its notification.
+  f.setClock(new Date(DEC(0, 8, 0, 2).getTime() + 76));
+  f.s().openDoseAlert(2, '2026-12-01');
+  assert.equal(f.s().doseAlertIndex, null);
+  f.s().openDoseAlert(2); // older native build: no day → the latest 23:58 = Dec 1
+  assert.equal(f.s().doseAlertIndex, null);
+  f.s().checkDoseAlerts();
+  assert.equal(f.s().doseAlertIndex, null);
+  // Tonight's evening dose is still asked (and only tonight's).
+  f.setClock(DEC(23, 58, 0, 2));
+  f.s().checkDoseAlerts();
+  assert.equal(f.s().doseAlertIndex, 2);
+  assert.equal(f.s().doseAlertDate, '2026-12-02');
+});
+
+test('an unanswered dose re-notified after midnight is asked as yesterday\'s dose', async () => {
+  const f = await lateNight();
+  // Snoozes and queued alerts carry the day of their dose.
+  assert.deepEqual(f.calls.snooze[0], [0, DEC(23, 57, 0).getTime(), '2026-12-01']);
+  assert.deepEqual(plain(f.s()._pendingDoseAlerts), [{ slot: 0, date: '2026-12-01' }]);
+  f.s().snoozeDoseAlert(); // Evening, at 00:00:41: snoozed as Dec 1's dose
+  assert.deepEqual(f.calls.snooze.at(-1), [2, DEC(0, 5, 41, 2).getTime(), '2026-12-01']);
+  await f.flush();
+  assert.equal(f.s().doseAlertIndex, 0); // the queued Morning
+  f.s().snoozeDoseAlert();
+  f.setClock(DEC(0, 5, 41, 2));
+  f.s().openDoseAlert(2, '2026-12-01');
+  assert.equal(f.s().doseAlertDate, '2026-12-01');
+  f.s().handleDoseConfirm('evening', []);
+  assert.deepEqual(plain(f.s()._slotState), { date: '2026-12-02', resolved: {} });
+  // Too old to ask about (> catch-up window) or older than yesterday: ignored.
+  f.setClock(DEC(3, 0, 0, 2));
+  f.s().dismissSnackbar();
+  f.s().openDoseAlert(0, '2026-12-01');
+  assert.equal(f.s().doseAlertIndex, null);
+  f.s().openDoseAlert(0, '2026-11-30');
+  assert.equal(f.s().doseAlertIndex, null);
+});
+
+test('a restart after midnight still knows yesterday\'s answers', () => {
+  const f = homeFixture({
+    now: DEC(0, 8, 0, 2), times: LATE_TIMES,
+    slotState: { date: '2026-12-02', resolved: {} },
+    prevSlotState: { date: '2026-12-01', resolved: { 2: 'taken' } },
+  });
+  f.s().openDoseAlert(2, '2026-12-01');
+  assert.equal(f.s().doseAlertIndex, null);
+  f.s().openDoseAlert(1, '2026-12-01'); // Noon (23:55) was never answered
+  assert.equal(f.s().doseAlertIndex, 1);
+  assert.equal(f.s().doseAlertDate, '2026-12-01');
 });

@@ -40,6 +40,8 @@ export const STORAGE_KEY_NOTES = "home:notes";
 export const STORAGE_KEY_TIME = "home:time";
 export const STORAGE_KEY_HISTORY = "home:doseHistory";
 export const STORAGE_KEY_SLOT_STATE = "home:slotState";
+/** Yesterday's answer sheet (a dose answered after midnight). */
+export const STORAGE_KEY_SLOT_STATE_PREV = "home:slotStatePrev";
 export const STORAGE_KEY_FIRST_LAUNCH_DONE = "home:firstLaunchDone";
 
 /** Max characters allowed in a per-drug note. */
