@@ -1,5 +1,5 @@
 import { Text } from "@/components/ui/text";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Modal, Pressable, TextInput, View } from "react-native";
 import { MAX_NOTE_LENGTH } from "./types";
 

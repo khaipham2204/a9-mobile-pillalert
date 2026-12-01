@@ -29,6 +29,7 @@ const helpers = {
 const today = load('components/home/today.ts', {
   './helpers': helpers,
   './types': load('components/home/types.ts'),
+  './reminderLogic': load('components/home/reminderLogic.ts'),
   react: { useEffect() {}, useState: (v) => [typeof v === 'function' ? v() : v, () => {}] },
 });
 
@@ -78,3 +79,7 @@ test('countdown wording', () => {
   assert.equal(today.tabletsLabel(1), '1 tablet');
   assert.equal(today.tabletsLabel(3), '3 tablets');
 });
+
+// Reminder tests live in their own files; the npm script runs this one.
+require('./reminders-logic.test.cjs');
+require('./reminders-home-store.test.cjs');

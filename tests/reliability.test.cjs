@@ -125,13 +125,13 @@ test('permission denial preserves existing jobs and never claims reminders ready
   const { helpers, jobs, alarms } = notificationFixture(false);
   assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30']), false);
   assert.equal(jobs.size, 1);
-  assert.equal(alarms.sets.length, 0);
+  assert.equal(alarms.sets.length, 1); // #5: native alarms are armed even without permission; the receiver checks before posting
 });
 test('a disabled Android channel is not reported as ready', async () => {
   const {helpers,jobs,alarms}=notificationFixture(true,false);
   assert.equal(await helpers.syncSlotNotifications(['08:30','12:30','18:30']),false);
   assert.equal(jobs.size,1);
-  assert.equal(alarms.sets.length, 0);
+  assert.equal(alarms.sets.length, 1); // #5: native alarms are armed even without permission; the receiver checks before posting
 });
 test('invalid times cannot replace a valid schedule', async () => {
   const { helpers, alarms } = notificationFixture();
@@ -164,8 +164,10 @@ function otaFixture(mode) {
     readCharacteristicForDevice: async () => { reads++; if (mode==='valid-no-read') throw new Error('ATT long read unsupported'); return {value:full}; },
   };
   const { OtaChannel } = load('store/firmwareStore.ts', {
-    '@/constants/firmwareBundle': { FIRMWARE_BUNDLE:{version:'synthetic',files:[]} },
-    '@/store/bluetoothStore': { manager, BLE_SERVICE_UUID:'service',BLE_OTA_CHAR_UUID:'ota',useBluetoothStore:{getState:()=>({})} },
+    '@/constants/firmwareBundle': { FIRMWARE_BUNDLE:{version:'synthetic',build:1,files:[]} },
+    '@/store/bluetoothStore': { manager, BLE_SERVICE_UUID:'service',BLE_OTA_CHAR_UUID:'ota',useBluetoothStore:{getState:()=>({})},
+      setAckSupportResolver(){}, base64ToBytes:(b)=>new Uint8Array(Buffer.from(b,'base64')), bytesToBase64:(b)=>Buffer.from(b).toString('base64'),
+      utf8Encode:(t)=>new Uint8Array(Buffer.from(t,'utf8')), utf8Decode:(b)=>Buffer.from(b).toString('utf8') },
     'base-64':base64,'react-native':{Platform:{OS:'android'}},'react-native-ble-plx':{},'zustand':{create:createStore},
   });
   return {channel:new OtaChannel('synthetic-device'),queries,reads:()=>reads,removed:()=>removed};
@@ -197,61 +199,7 @@ test('invalid board CRC cannot be used to accept an update check', async () => {
   await assert.rejects(f.channel.info(['app.py']),/Invalid firmware CRC/);f.channel.close();
 });
 
-function bluetoothFixture() {
-  const timers=new Map(), disconnects=[], devices=new Map(); let next=0, connectCalls=0;
-  const service='12345678-1234-1234-1234-1234567890ab';
-  const char='abcdefab-1234-5678-1234-abcdefabcdef';
-  const appState={currentState:'active',addEventListener:()=>({remove(){}})};
-  const manager={
-    onStateChange:(callback)=>{callback('on');return {remove(){}};},
-    isDeviceConnected:async(id)=>devices.get(id)?.online===true,
-    connectToDevice:async(id)=>{connectCalls++;const device=devices.get(id);device.online=true;return device;},
-    requestMTUForDevice:async()=>({mtu:247}),stopDeviceScan(){},
-    cancelDeviceConnection:async(id)=>{if(devices.get(id))devices.get(id).online=false;},
-    writeCharacteristicWithResponseForDevice:async()=>{},
-    onDeviceDisconnected:(id,callback)=>{const sub={id,callback,active:true};disconnects.push(sub);return {remove(){sub.active=false;}};},
-  };
-  const module=load('store/bluetoothStore.ts', {
-    '@/constants/theme':{BLE_DATA_TYPE:{EVENT:'event'},BLE_EVENT_TYPE:{SETTING_TIME:'time'}},
-    '@/utils/NavigationService':{navigate(){}},'base-64':base64,
-    'react-native':{AppState:appState,Platform:{OS:'android',Version:33},PermissionsAndroid:{}},
-    'react-native-ble-plx':{BleManager:function(){return manager;},State:{PoweredOn:'on'}},'zustand':{create:createStore},
-  },{setTimeout:(fn)=>{const id=++next;timers.set(id,fn);return id;},clearTimeout:(id)=>timers.delete(id)});
-  const store=module.useBluetoothStore;store.getState().init();
-  const device=(id)=>{const d={id,name:'PillAlert',online:false,discoverAllServicesAndCharacteristics:async()=>d,services:async()=>[{uuid:service}],characteristicsForService:async()=>[{uuid:char,isWritableWithResponse:true,isNotifiable:true}],monitorCharacteristicForService:()=>({remove(){}})};devices.set(id,d);return d;};
-  return {store,device,timers,disconnects,manager,calls:()=>connectCalls,
-    drop(id){devices.get(id).online=false;disconnects.filter((s)=>s.id===id&&s.active).forEach((s)=>s.callback());},
-    async runTimer(){const [id,fn]=timers.entries().next().value;timers.delete(id);await fn();}};
-}
-test('unexpected BLE drop reconnects while foregrounded', async () => {
-  const f=bluetoothFixture();await f.store.getState().connectToDevice(f.device('a'));
-  f.drop('a');assert.equal(f.timers.size,1);await f.runTimer();
-  assert.equal(f.calls(),2);assert.equal(f.store.getState().connectedDevice.id,'a');
-});
-test('manual BLE disconnect does not reconnect or accept stale disconnect callbacks', async () => {
-  const f=bluetoothFixture();await f.store.getState().connectToDevice(f.device('a'));
-  const old=f.disconnects[0];await f.store.getState().disconnectDevice();old.callback();
-  assert.equal(f.timers.size,0);assert.equal(f.store.getState().connectedDevice,null);
-});
-test('checking an already connected BLE device keeps its disconnect listener valid', async () => {
-  const f=bluetoothFixture();const device=f.device('a');await f.store.getState().connectToDevice(device);
-  await f.store.getState().connectToDevice(device);f.drop('a');assert.equal(f.timers.size,1);
-});
-test('late old-device disconnect cannot clear the newly selected device', async () => {
-  const f=bluetoothFixture();await f.store.getState().connectToDevice(f.device('a'));
-  const old=f.disconnects[0];await f.store.getState().connectToDevice(f.device('b'));old.callback();
-  assert.equal(f.store.getState().connectedDevice.id,'b');
-});
-test('OTA expected reboot suppresses automatic reconnect until OTA releases ownership', async () => {
-  const f=bluetoothFixture();await f.store.getState().connectToDevice(f.device('a'));
-  f.store.getState().expectDisconnect(true);f.drop('a');assert.equal(f.timers.size,0);
-  f.store.getState().expectDisconnect(false);assert.equal(f.timers.size,1);
-});
-test('automatic BLE reconnect stops after five failed attempts', async () => {
-  const f=bluetoothFixture();await f.store.getState().connectToDevice(f.device('a'));
-  f.manager.connectToDevice=async()=>{throw new Error('out of range');};
-  f.drop('a');
-  let attempts=0;
-  while(f.timers.size){await f.runTimer();attempts++;assert.ok(attempts<=5);}
-  assert.equal(attempts,5);assert.equal(f.store.getState().connectedDevice,null);
-});
+// BLE connection / reconnect / data-channel ACK tests and the OTA store tests
+// live in ble-reliability.test.cjs (the "five attempts then stop" rule was
+// replaced by "keep retrying while foregrounded", issue 7).
+require('./ble-reliability.test.cjs');
