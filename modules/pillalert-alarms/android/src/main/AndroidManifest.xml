@@ -1,19 +1,32 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+  <!-- Android 12–12L only. From Android 13 USE_EXACT_ALARM (below) is used;
+       Android's guidance is to cap SCHEDULE_EXACT_ALARM at 32 when both are
+       declared. Declared only here (not in app.json) so the cap isn't lost
+       in the manifest merge. -->
+  <uses-permission
+    android:name="android.permission.SCHEDULE_EXACT_ALARM"
+    android:maxSdkVersion="32" />
+  <!-- Note: Play only allows USE_EXACT_ALARM for alarm / calendar apps.
+       Keeping it is a product decision (see docs/dose-alert-flow.md). -->
   <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
   <application>
-    <!-- Fires each dose reminder (explicit intent from AlarmManager only). -->
+    <!-- Fires each dose reminder, snooze, re-notify and test (explicit intent
+         from AlarmManager only). Direct-boot aware: rings before first unlock. -->
     <receiver
       android:name="expo.modules.pillalertalarms.ReminderReceiver"
+      android:directBootAware="true"
       android:exported="false" />
-    <!-- Re-arms reminders after reboot, clock/time-zone changes and app updates. -->
+    <!-- Re-arms reminders after reboot (also before first unlock), clock /
+         time-zone changes, app updates and exact-alarm permission changes. -->
     <receiver
       android:name="expo.modules.pillalertalarms.RearmReceiver"
+      android:directBootAware="true"
       android:exported="false">
       <intent-filter>
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.TIME_SET" />
         <action android:name="android.intent.action.TIMEZONE_CHANGED" />

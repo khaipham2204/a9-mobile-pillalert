@@ -30,6 +30,51 @@ def _dec2bcd(dec):
     return ((dec // 10) << 4) | (dec % 10)
 
 
+READ_RETRIES = 3
+_DAYS_IN_MONTH = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def _bcd_ok(value):
+    return (value & 0x0F) <= 9 and (value >> 4) <= 9
+
+
+def decode_datetime(data):
+    """Giải mã 7 byte burst. Trả về None nếu dữ liệu không hợp lệ."""
+
+    if len(data) < 7:
+        return None
+    sec_raw, min_raw, hour_raw, day_raw, month_raw, weekday_raw, year_raw = data[:7]
+
+    # CH = 1: dao động đang dừng -> giờ không chạy, không tin được.
+    # Bit 7 giờ = 1: chế độ 12h, firmware luôn ghi 24h -> đọc sai/chip bị ghi bậy.
+    if sec_raw & _CH_BIT or hour_raw & 0x80:
+        return None
+    if min_raw & 0x80 or day_raw & 0xC0 or month_raw & 0xE0:
+        return None
+    for value in (sec_raw, min_raw, hour_raw, day_raw, month_raw, year_raw):
+        if not _bcd_ok(value):
+            return None
+
+    second = _bcd2dec(sec_raw)
+    minute = _bcd2dec(min_raw)
+    hour = _bcd2dec(hour_raw & 0x3F)
+    day = _bcd2dec(day_raw & 0x3F)
+    month = _bcd2dec(month_raw & 0x1F)
+    weekday = weekday_raw & 0x07
+    year = _bcd2dec(year_raw) + 2000
+
+    if second > 59 or minute > 59 or hour > 23:
+        return None
+    if month < 1 or month > 12 or day < 1 or day > _DAYS_IN_MONTH[month - 1]:
+        return None
+    if month == 2 and day == 29 and year % 4:
+        return None
+    if weekday < 1 or weekday > 7 or weekday_raw & 0xF8:
+        return None
+
+    return (year, month, day, hour, minute, second, weekday)
+
+
 class DS1302:
     def __init__(self, clk, dio, cs):
         self.clk = Pin(clk, Pin.OUT, value=0)
@@ -82,26 +127,32 @@ class DS1302:
 
     # ---------- API ----------
 
-    def get_datetime(self):
-        """Trả về (year, month, day, hour, minute, second, weekday).
-
-        weekday là giá trị thô 1-7 lưu trong chip, chỉ dùng nội bộ."""
-
+    def _read_burst(self):
         self._begin()
         self._write_byte(_CMD_CLOCK_BURST_READ)
-        data = [self._read_byte() for _ in range(7)]
+        data = bytes(self._read_byte() for _ in range(7))
         self._end()
+        return data
 
-        second = _bcd2dec(data[0] & 0x7F)
-        minute = _bcd2dec(data[1] & 0x7F)
-        hour = _bcd2dec(data[2] & 0x3F)  # luôn ghi ở chế độ 24h
-        day = _bcd2dec(data[3] & 0x3F)
-        month = _bcd2dec(data[4] & 0x1F)
-        weekday = data[5] & 0x07
-        year = _bcd2dec(data[6]) + 2000
+    def get_datetime(self, retries=READ_RETRIES):
+        """Trả về (year, month, day, hour, minute, second, weekday).
 
-        return (year, month, day, hour, minute, second, weekday)
+        weekday là giá trị thô 1-7 lưu trong chip, chỉ dùng nội bộ.
 
+        Bit-bang 3 dây dễ đọc sai (nhiễu, dây lỏng, I/O treo 0/1), nên mỗi lần
+        đọc 2 burst liên tiếp, cả hai phải giống nhau VÀ hợp lệ (BCD, khoảng
+        giá trị, CH = 0, chế độ 24h). Hai burst khác nhau thường do đọc đúng
+        lúc chip sang giây mới -> thử lại. Hết lượt thử -> OSError, app tự
+        dùng giờ tốt gần nhất + ticks_ms."""
+
+        for _ in range(retries):
+            first = self._read_burst()
+            second = self._read_burst()
+            if first == second:
+                dt = decode_datetime(first)
+                if dt is not None:
+                    return dt
+        raise OSError("DS1302 read invalid")
     def set_datetime(self, dt):
         """Ghi (year, month, day, hour, minute, second, weekday) và chạy dao động."""
 
@@ -126,9 +177,15 @@ class DS1302:
     def lost_power(self):
         """True nếu giờ trong chip không còn tin cậy (pin backup hết/chưa lắp)."""
 
-        if self._read_reg(_CMD_SECONDS_READ) & _CH_BIT:
-            return True
-        return self._read_reg(_CMD_RAM0_READ) != _RAM_MARKER
+        # Đọc 2 lần, phải giống nhau, tránh 1 lần đọc nhiễu làm "mất giờ" oan
+        for _ in range(READ_RETRIES):
+            sec_a = self._read_reg(_CMD_SECONDS_READ)
+            ram_a = self._read_reg(_CMD_RAM0_READ)
+            sec_b = self._read_reg(_CMD_SECONDS_READ)
+            ram_b = self._read_reg(_CMD_RAM0_READ)
+            if ram_a == ram_b and (sec_a & _CH_BIT) == (sec_b & _CH_BIT):
+                return bool(sec_a & _CH_BIT) or ram_a != _RAM_MARKER
+        raise OSError("DS1302 status read unstable")
 
     def clear_lost_power_flag(self):
         # set_datetime() đã xoá CH và ghi byte đánh dấu, không cần làm gì thêm

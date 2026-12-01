@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { minutesOfDay, timeToMinutes } from "./helpers";
 import { tabletsLabel } from "./today";
 import type { Drug, TimeSlotKey } from "./types";
-import { TIME_FIELDS } from "./types";
+import { DOSE_SNOOZE_MINUTES, TIME_FIELDS } from "./types";
 
 type DoseAlertModalProps = {
   visible: boolean;
@@ -20,7 +20,8 @@ type DoseAlertModalProps = {
   ) => void;
   /** "Skip" — answers the slot for today, no history entry. */
   onSkip: () => void;
-  /** Tap-outside / back — hides the modal but keeps the slot unanswered. */
+  /** "Remind me later" / Android back — hides the sheet, keeps the slot
+   * unanswered and re-reminds (the screen confirms when, in a snackbar). */
   onSnooze: () => void;
 };
 
@@ -46,6 +47,7 @@ export function DoseAlertModal({
 
   const scheduledMin = scheduledTime ? timeToMinutes(scheduledTime) : null;
   const lateBy = scheduledMin === null ? 0 : minutesOfDay() - scheduledMin;
+  const title = `${theme.name} dose${scheduledTime ? `, ${scheduledTime}` : ""}`;
 
   return (
     <Modal
@@ -53,79 +55,100 @@ export function DoseAlertModal({
       transparent
       statusBarTranslucent
       animationType="slide"
+      // Android back = "Remind me later" (the snackbar says when).
       onRequestClose={onSnooze}
     >
-      <Pressable
-        onPress={onSnooze}
-        className="flex-1 bg-black/60 justify-end"
-      >
-        <Pressable onPress={(e) => e.stopPropagation()}>
-          <View className="bg-white rounded-t-3xl overflow-hidden">
-            {/* Slot band */}
-            <View className={`${theme.washBg} px-6 pt-6 pb-5`}>
-              <View className="flex-row items-center">
-                <MaterialIcons name={theme.icon} size={24} color={theme.ink} />
-                <Text className={`font-strong text-[17px] ml-2 ${theme.inkText}`}>
-                  {theme.name} dose{scheduledTime ? `, ${scheduledTime}` : ""}
-                </Text>
-              </View>
-              <Text className="font-strong text-[30px] leading-[36px] text-ink mt-2">
-                Time to take your tablets
+      {/* Backdrop: tapping it does nothing — an elderly user brushing the
+          screen must not silently dismiss a dose. Answer with a button. */}
+      <View className="flex-1 bg-black/60 justify-end">
+        <View
+          accessibilityViewIsModal
+          className="bg-white rounded-t-3xl overflow-hidden"
+        >
+          {/* Slot band */}
+          <View className={`${theme.washBg} px-6 pt-6 pb-5`}>
+            <View className="flex-row items-center">
+              <MaterialIcons name={theme.icon} size={24} color={theme.ink} />
+              <Text className={`font-strong text-[17px] ml-2 ${theme.inkText}`}>
+                {title}
               </Text>
-              {lateBy >= 2 && (
-                <Text className="text-[15px] font-strong text-alert mt-1">
-                  {lateBy} min late
-                </Text>
-              )}
             </View>
-            <View className={`h-1.5 ${theme.stripe}`} />
+            <Text
+              accessibilityRole="header"
+              className="font-strong text-[30px] leading-[36px] text-ink mt-2"
+            >
+              Time to take your tablets
+            </Text>
+            {lateBy >= 2 && (
+              <Text className="text-[15px] font-strong text-alert mt-1">
+                {lateBy} min late
+              </Text>
+            )}
+          </View>
+          <View className={`h-1.5 ${theme.stripe}`} />
 
-            <View className="px-6 pt-4" style={{ paddingBottom: bottom + 24 }}>
-              {drugs.length === 0 ? (
-                <Text className="text-[17px] text-ink-soft py-2">
-                  No tablets are planned for this time.
-                </Text>
-              ) : (
-                drugs.map((d, i) => (
-                  <View
-                    key={d.name}
-                    className={`flex-row items-baseline justify-between py-3 ${i > 0 ? "border-t border-line" : ""}`}
-                  >
-                    <Text className="text-[19px] text-ink flex-1">{d.name}</Text>
-                    <Text className={`font-strong text-[19px] ${theme.inkText}`}>
-                      {tabletsLabel(d.qty)}
-                    </Text>
-                  </View>
-                ))
-              )}
+          <View className="px-6 pt-4" style={{ paddingBottom: bottom + 24 }}>
+            {drugs.length === 0 ? (
+              <Text className="text-[17px] text-ink-soft py-2">
+                No tablets are planned for this time.
+              </Text>
+            ) : (
+              drugs.map((d, i) => (
+                <View
+                  key={d.name}
+                  accessible
+                  accessibilityLabel={`${d.name}: ${tabletsLabel(d.qty)}`}
+                  className={`flex-row items-baseline justify-between py-3 ${i > 0 ? "border-t border-line" : ""}`}
+                >
+                  <Text className="text-[19px] text-ink flex-1">{d.name}</Text>
+                  <Text className={`font-strong text-[19px] ${theme.inkText}`}>
+                    {tabletsLabel(d.qty)}
+                  </Text>
+                </View>
+              ))
+            )}
 
+            <Pressable
+              onPress={() => onConfirm(slotKey, drugs)}
+              accessibilityRole="button"
+              accessibilityLabel={`I took my ${theme.name.toLowerCase()} tablets`}
+              className="mt-5 bg-pine rounded-2xl min-h-[60px] py-4 items-center flex-row justify-center"
+            >
+              <MaterialIcons name="check" size={24} color="#FFFFFF" />
+              <Text className="font-strong text-white text-[19px] ml-2">
+                I took them
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={onSnooze}
+              accessibilityRole="button"
+              accessibilityLabel={`Remind me again in ${DOSE_SNOOZE_MINUTES} minutes`}
+              className="mt-3 rounded-2xl min-h-[56px] py-3.5 items-center flex-row justify-center border-2 border-pine bg-white"
+            >
+              <MaterialIcons name="snooze" size={22} color="#1F5C4E" />
+              <Text className="font-strong text-pine text-[17px] ml-2">
+                Remind me in {DOSE_SNOOZE_MINUTES} min
+              </Text>
+            </Pressable>
+
+            {/* Skipping is final for today: set apart, quieter, alert tone. */}
+            <View className="mt-6 pt-4 border-t border-line items-center">
               <Pressable
-                onPress={() => onConfirm(slotKey, drugs)}
-                className="mt-5 bg-pine rounded-2xl py-4 items-center flex-row justify-center"
+                onPress={onSkip}
+                accessibilityRole="button"
+                accessibilityLabel="Skip this dose. It will be marked as skipped for today."
+                className="min-h-[48px] px-5 rounded-xl flex-row items-center justify-center"
               >
-                <MaterialIcons name="check" size={24} color="#FFFFFF" />
-                <Text className="font-strong text-white text-[19px] ml-2">
-                  I took them
+                <MaterialIcons name="block" size={20} color="#B4372E" />
+                <Text className="font-strong text-alert text-[17px] ml-2">
+                  Skip this dose
                 </Text>
               </Pressable>
-              <View className="flex-row gap-3 mt-3">
-                <Pressable
-                  onPress={onSnooze}
-                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
-                >
-                  <Text className="font-strong text-ink text-[17px]">Remind me later</Text>
-                </Pressable>
-                <Pressable
-                  onPress={onSkip}
-                  className="flex-1 rounded-2xl py-3.5 items-center border-2 border-line"
-                >
-                  <Text className="font-strong text-ink-soft text-[17px]">Skip this dose</Text>
-                </Pressable>
-              </View>
             </View>
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

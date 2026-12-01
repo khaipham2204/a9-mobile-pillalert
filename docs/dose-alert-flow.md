@@ -157,7 +157,9 @@ Hệ quả:
 |-----------|--------------|----------------------|---------|-------------------|
 | Nút **✓ Taken** | `handleDoseConfirm` | `"taken"` | ✅ ghi 1 `DoseRecord` | Không |
 | Nút **Skip** | `handleDoseSkip` | `"skipped"` | ❌ không ghi | Không |
-| Tap ra ngoài / back | `snoozeDoseAlert` | *không đổi* | ❌ | **Có**, sau `DOSE_SNOOZE_MINUTES` (5 phút) |
+| Nút **Remind me in 5 min** / back | `snoozeDoseAlert` | *không đổi* | ❌ | **Có**, sau `DOSE_SNOOZE_MINUTES` (5 phút) — kể cả khi app ở nền (alarm native, mục 6) |
+
+> Cập nhật 30/11/2026: tap ra vùng tối **không** còn đóng/snooze modal (mục 6.6).
 
 Trước đây cả ba đều chạy chung `onDismiss` → mọi cách đóng đều "đốt" luôn slot
 của ngày hôm đó. Đây là lý do thứ hai khiến history không được ghi.
@@ -172,7 +174,7 @@ Ghi qua `useHomeStore.subscribe(selector, …)`:
 |-----|-------|---------|
 | `home:drugData` | `savedData` | |
 | `home:photos` | `photos` | |
-| `home:time` | `times` | đồng thời reset `_snoozedUntil` và gọi `syncSlotNotifications()` |
+| `home:time` | `times` (**chỉ giờ đã commit** — nháp `draftTimes` không persist, mục 6.3) | reset snooze của slot bị đổi giờ và gọi `syncSlotNotifications()` |
 | `home:doseHistory` | `history` | |
 | `home:slotState` | `_slotState` | **mới** — bảng trả lời theo ngày |
 | `home:firstLaunchDone` | — (đọc/ghi trực tiếp, không phải Zustand state) | **mới** — cờ boolean, chỉ set 1 lần khi `checkInitialDoseAlert()` chạy lần đầu |
@@ -308,3 +310,143 @@ Tất cả ở [components/home/types.ts](../components/home/types.ts):
    trước slot đầu tiên (vd 06:00, slot đầu 08:30) → mở app → không có modal
    nào bị ép hiện (vì chưa slot nào due) — alert sẽ đến bình thường qua
    trigger A/B/C khi tới 08:30.
+
+---
+
+## 6. Cập nhật 30/11/2026 — nhắc nhở native, snooze, nháp giờ, a11y
+
+Số trong ngoặc là số issue trong danh sách theo dõi của team.
+
+### 6.1 Module native `modules/pillalert-alarms` (Android)
+
+| Alarm | Request code | Action | Ghi chú |
+|-------|--------------|--------|---------|
+| Hằng ngày | `0x5A1000 + slot` | `DAILY` | `setAlarmClock`; trước đây là 16 bit `hashCode` (alarm cũ `FIRE` được huỷ khi re-arm) |
+| Snooze / nhắc lại | `0x5A2000 + slot` | `FOLLOW_UP` | một alarm/slot; gắn với *occurrence* `yyyy-MM-dd@HH:mm` |
+| Test | `0x5A3000` | `TEST` | cùng đường alarm → receiver → channel |
+
+- **Một notification tag cho mỗi slot** (`pillalert-slot-<i>`) cho cả lần nhắc
+  chính, snooze, nhắc lại và catch-up → bản mới thay bản cũ, huỷ được theo tag.
+- **Nhắc lại khi chưa trả lời (4):** sau lần nhắc chính, cứ 10 phút nhắc lại,
+  tối đa 3 lần (`RENOTIFY_MS`, `MAX_RENOTIFY`). Snooze từ app
+  (`snooze(slot, atMillis)`) dùng cùng alarm, sau đó cũng nhắc lại tối đa 3 lần.
+  Follow-up chỉ hợp lệ cho occurrence nó được đặt — đổi giờ / sang ngày mới thì bỏ.
+- **Đã trả lời (17):** app đẩy danh sách slot đã Taken/Skip hôm nay
+  (`setResolvedSlots(day, slots)`) mỗi khi `_slotState` đổi → native huỷ
+  notification đang hiện + follow-up, và không nhắc slot đó lần nữa trong ngày
+  (kể cả khi slot bị dời giờ muộn hơn).
+- **Một lần cho mỗi occurrence (16):** native lưu `lastFired[slot]`. Nhắc chính
+  và catch-up đều kiểm tra → không bao giờ nhắc hai lần cùng occurrence (đặt lại
+  đồng hồ lùi, alarm trùng…).
+- **Reboot / đổi giờ (16):** `RearmReceiver` re-arm khi `LOCKED_BOOT_COMPLETED`,
+  `BOOT_COMPLETED`, `TIME_SET`, `TIMEZONE_CHANGED`, `MY_PACKAGE_REPLACED`, đổi
+  quyền exact alarm. Với boot / đổi giờ / múi giờ: liều đã qua ≤ 3 h, chưa nhắc,
+  chưa trả lời → hiện 1 notification "Missed while the phone was off". Không
+  catch-up khi cập nhật app (bản cũ không có `lastFired` → có thể nhắc trùng).
+- **Direct boot:** danh sách nhắc nằm ở *device-protected storage* (tự chuyển từ
+  bản cũ khi máy đã mở khoá); hai receiver `directBootAware` → alarm chạy cả
+  trước lần mở khoá đầu sau reboot (khi đó notification không có tap action vì
+  activity chưa chạy được). Ghi `SharedPreferences` bằng `commit()` trước khi arm.
+- **Tap notification (14):** intent mở app mang `pillalertSlotIndex` +
+  `pillalertDay`. JS đọc **một lần** qua `consumeTappedReminder()` (cold start:
+  intent của activity; đang chạy: `OnNewIntent` + event `onReminderTap`) →
+  `openDoseAlert(slot)`. Tap notification của hôm qua bị bỏ qua.
+- **Chẩn đoán (5, 19):** `getStatus(channelId)` (notifications, importance của
+  channel, exact alarm, quyền DND), `getDailyReminders()` thêm `armed`
+  (PendingIntent `FLAG_NO_CREATE`) và `lastFired`, `scheduleTest()`.
+- Quy tắc thời gian thuần nằm ở `ReminderTime` (Kotlin) và được **sao chép** sang
+  [`modules/pillalert-alarms/schedule.ts`](../modules/pillalert-alarms/schedule.ts)
+  để unit test — sửa một bên phải sửa bên kia.
+
+iOS / build không có module: snooze là notification `TIME_INTERVAL`
+(`pillalert-snooze-<slot>`), trả lời thì huỷ snooze và dismiss notification đang
+hiện. **Chưa có nhắc lại tự động trên iOS.**
+
+### 6.2 Luôn arm + cảnh báo trên Home (5)
+
+- Android native: `syncSlotNotifications()` **luôn** arm alarm, kể cả khi chưa có
+  quyền / channel bị chặn (receiver tự kiểm `areNotificationsEnabled()`), và trả
+  `false` = "chưa sẵn sàng". Bật quyền sau đó là đủ, không cần mở lại app.
+  Expo fallback giữ hành vi cũ (không đặt khi chưa có quyền).
+- `AppState "active"` → `syncRemindersFromStore({ prompt: false })` (idempotent,
+  không bật hộp thoại xin quyền), `checkDoseAlerts()` và đọc tap đang chờ.
+- `ReminderHealthBanner` trên Home (khi plan có thuốc): notifications tắt →
+  *App notification settings*; channel "Dose reminders" bị chặn → *Channel
+  settings*; exact alarm không được phép → *Alarms & reminders*
+  (`REQUEST_SCHEDULE_EXACT_ALARM`). Tự ẩn khi quay lại app đã sửa xong.
+
+### 6.3 Giờ là nháp cho tới khi hộp nhận (6, 32)
+
+- `times` = giờ **đã commit** (persist, dùng để arm nhắc nhở, tính "Today").
+  Khi bấm Edit, `draftTimes` = bản sao; TimePicker chỉ sửa nháp.
+- `handleSave()` gửi `draftTimes`; chỉ khi `sendPayload` trả `true` (board ACK)
+  mới commit **cùng lúc** `savedData` + `times` → một lần re-arm.
+- `revertPendingEdit()` / thoát edit bỏ nháp. Giờ không hợp lệ không gửi.
+- Home ghi rõ: *"Phone reminders follow the plan saved to the pillbox"* (khi đang
+  sửa: *"— your changes count once you save them."*). Lý do chọn: nhắc nhở điện
+  thoại và còi của hộp luôn theo **cùng một** kế hoạch; sửa dở không làm điện
+  thoại nhắc giờ mà hộp không biết.
+
+### 6.4 Hàng đợi alert và chế độ sửa (15, 18)
+
+- Edit mode **không** chặn dose alert nữa: liều tới giờ được ưu tiên, bản sửa dở
+  vẫn nằm trong store bên dưới, trả lời xong quay lại sửa tiếp. Chỉ chặn khi có
+  popup khác đang mở (time picker, popup số viên — nay ở store `qtyPopup`, label,
+  note, preview, BLE prompt, send success/error), đang gửi BLE, hoặc
+  `DisclaimerModal` đang hiện (`externalModals`, modal tự đăng ký).
+- `_pendingDoseAlerts` là **hàng đợi** (không trùng, giữ thứ tự); flush mở lần
+  lượt từng slot còn hỏi được, hết hàng đợi thì chạy `checkDoseAlerts()`.
+- `doseAlertDate` lưu ngày lúc **mở** alert. Trả lời sau nửa đêm ghi lịch sử với
+  `scheduledFor` = ngày đó, và **không** đánh dấu liều cùng giờ của ngày mới.
+
+### 6.5 Tick theo phút (24)
+
+`startMinuteTicker()` (today.ts) đặt `setTimeout` tới ngay sau ranh giới phút
+(`60_000 − now % 60_000 + 250 ms`), tối đa 30 s, đặt lại sau mỗi tick. Dùng cho
+`useNow()` và `checkDoseAlerts()` → liều 08:30 hiện lúc 08:30:00, không trễ tới 30 s.
+
+### 6.6 Người lớn tuổi (33)
+
+- Sau **I took them / Skip**: snackbar *Undo* ~5 s (không chặn alert khác); Undo
+  xoá bản ghi / câu trả lời và hỏi lại. Snooze hiện giờ sẽ nhắc lại.
+- *Remind me in 5 min* (viền xanh) tách khỏi *Skip this dose* (màu cảnh báo, hàng
+  riêng, có vạch ngăn). Tap vùng tối **không** làm gì; nút back Android = snooze
+  và snackbar nói rõ.
+- Nút ▲/▼ 64×56 dp, có `accessibilityLabel`, giữ để tăng/giảm liên tục; ô số là
+  `adjustable` cho TalkBack/VoiceOver. Các nút dose sheet / "Record this dose" có
+  `accessibilityRole` + nhãn.
+
+### 6.7 Quyền & chính sách
+
+- `SCHEDULE_EXACT_ALARM` chỉ khai báo trong manifest của module với
+  `android:maxSdkVersion="32"` (bỏ khỏi `app.json` để thuộc tính này không bị mất
+  khi merge). Android 13+ dùng `USE_EXACT_ALARM`. **Lưu ý Google Play:**
+  `USE_EXACT_ALARM` chỉ được duyệt cho app báo thức/lịch — giữ hay bỏ là quyết
+  định sản phẩm; nếu bỏ, phải bỏ `maxSdkVersion` của `SCHEDULE_EXACT_ALARM`.
+- `bypassDnd` của channel chỉ có hiệu lực khi app có quyền *Do Not Disturb access*.
+  Settings → *Ring during Do Not Disturb* mở màn hình cấp quyền (tuỳ chọn); lần
+  sync kế tiếp (khi quay lại app) cập nhật channel. Không cấp thì nhắc nhở vẫn là
+  `CATEGORY_ALARM` + âm thanh kênh báo thức, thường vẫn kêu khi DND cho phép báo thức.
+- iOS: plugin `react-native-ble-plx` thêm `NSBluetoothAlwaysUsageDescription`;
+  `notification.date` của iOS tính bằng **giây** → chuẩn hoá sang ms.
+
+### 6.8 Kiểm thử thêm trên máy thật
+
+1. **Snooze khi app ở nền:** alert hiện → *Remind me in 5 min* → về màn hình chính
+   / khoá máy → sau 5 phút phải có notification (cùng tag) và tap mở đúng liều.
+2. **Nhắc lại:** để notification chính không trả lời → nhận lại sau 10/20/30 phút,
+   không có lần thứ 4. Trả lời trong app → notification biến mất, không nhắc nữa.
+3. **Tap notification:** app bị kill → tap notification buổi trưa → alert *Noon*
+   mở. App đang chạy ở tab Settings → tap notification → alert mở.
+4. **Reboot:** đặt liều = hiện tại + 2 phút, tắt máy qua giờ đó, bật lại **chưa
+   mở khoá** → có notification "Missed while the phone was off" (≤ 3 h). Mở khoá:
+   không có notification thứ hai. Kiểm logcat không có crash app khi direct boot.
+5. **Đổi giờ hệ thống:** chỉnh lùi qua liều đã nhắc → không nhắc lại; chỉnh tới
+   qua liều chưa nhắc → nhắc 1 lần.
+6. **Quyền:** tắt notifications → Home hiện banner; bật lại trong Settings → quay
+   lại app, banner biến mất, không cần bấm gì để arm lại. Tương tự với channel
+   "Dose reminders" và *Alarms & reminders*.
+7. **Nháp giờ:** sửa giờ rồi *Undo changes* / mất BLE → giờ trên Today và nhắc
+   nhở không đổi. Lưu thành công → nhắc theo giờ mới.
+8. **Check reminders / test:** báo từng liều + giờ nhắc kế tiếp và trạng thái
+   exact alarm; *Send a test reminder* kêu sau ~10 s kể cả khi khoá máy.

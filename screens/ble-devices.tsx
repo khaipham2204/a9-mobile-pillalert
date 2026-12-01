@@ -1,12 +1,14 @@
 import { FirmwareUpdateCard } from "@/components/firmware-update-card";
 import { Text } from "@/components/ui/text";
 import { useBluetoothStore } from "@/store/bluetoothStore";
+import { isFirmwareBusy, useFirmwareStore } from "@/store/firmwareStore";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Platform,
   Pressable,
   View,
 } from "react-native";
@@ -15,17 +17,62 @@ import { Device } from "react-native-ble-plx";
 export default function BleDevicesScreen() {
   const {
     bluetoothEnabled,
+    bluetoothUnauthorized,
     scanning,
     discoveredDevices,
     connectedDevice,
     connectingId,
+    reconnecting,
+    reconnectName,
     error,
     requestEnableBluetooth,
+    requestBluetoothPermission,
     startScan,
     stopScan,
     connectToDevice,
     clearError,
   } = useBluetoothStore();
+  const firmwareStatus = useFirmwareStore((s) => s.status);
+  const cancelUpdate = useFirmwareStore((s) => s.cancelUpdate);
+
+  // Switching boxes mid-update would strand the update (the board may be
+  // rebooting into the new software) - block it, or let the user stop it.
+  const onPressDevice = (item: Device) => {
+    if (isFirmwareBusy(firmwareStatus)) {
+      if (firmwareStatus === "uploading") {
+        Alert.alert(
+          "Pillbox update in progress",
+          "Stop the update before connecting to another pillbox? The pillbox keeps its current software.",
+          [
+            { text: "Keep updating", style: "cancel" },
+            { text: "Stop update", style: "destructive", onPress: cancelUpdate },
+          ],
+        );
+      } else {
+        Alert.alert(
+          "Pillbox update in progress",
+          "Please wait until the pillbox finishes updating, then try again.",
+        );
+      }
+      return;
+    }
+    void connectToDevice(item);
+  };
+
+  const onPressBluetoothBanner = () => {
+    if (bluetoothUnauthorized) {
+      void requestBluetoothPermission();
+      return;
+    }
+    if (Platform.OS === "ios") {
+      Alert.alert(
+        "Turn on Bluetooth",
+        "Open Control Center or Settings › Bluetooth and switch Bluetooth on, then come back to the app.",
+      );
+      return;
+    }
+    void requestEnableBluetooth();
+  };
 
 
   // Show error as Alert (side effect — must be in useEffect, not render)
@@ -49,7 +96,7 @@ export default function BleDevicesScreen() {
 
     return (
       <Pressable
-        onPress={() => connectToDevice(item)}
+        onPress={() => onPressDevice(item)}
         disabled={!!connectingId}
         accessibilityRole="button"
         accessibilityLabel={`${name}${isConnected ? ", connected" : ", connect"}`}
@@ -92,17 +139,32 @@ export default function BleDevicesScreen() {
 
   return (
     <View className="flex-1 bg-paper px-5 pt-2">
-      {/* Bluetooth OFF banner */}
-      {bluetoothEnabled === false && (
+      {/* Bluetooth OFF / permission banner */}
+      {(bluetoothUnauthorized || bluetoothEnabled === false) && (
         <Pressable
-          onPress={requestEnableBluetooth}
+          onPress={onPressBluetoothBanner}
+          accessibilityRole="button"
           className="bg-alert-wash rounded-2xl px-4 py-3.5 mb-4 flex-row items-center"
         >
           <MaterialIcons name="bluetooth-disabled" size={22} color="#B4372E" />
           <Text className="text-alert text-[15px] font-strong flex-1 ml-2">
-            Bluetooth is off. Tap to turn it on.
+            {bluetoothUnauthorized
+              ? "Bluetooth permission is off. Tap to allow it."
+              : Platform.OS === "ios"
+                ? "Bluetooth is off. Tap to see how to turn it on."
+                : "Bluetooth is off. Tap to turn it on."}
           </Text>
         </Pressable>
+      )}
+
+      {/* Remembered box that is out of reach - the app keeps retrying */}
+      {!connectedDevice && reconnecting && (
+        <View className="bg-pine-wash rounded-2xl px-4 py-3.5 mb-4 flex-row items-center">
+          <ActivityIndicator color="#1F5C4E" size="small" />
+          <Text className="text-pine-deep text-[15px] font-strong flex-1 ml-2">
+            Reconnecting to {reconnectName ?? "your pillbox"}…
+          </Text>
+        </View>
       )}
 
       <Text className="text-ink-soft text-[15px] leading-[22px] mb-4">
