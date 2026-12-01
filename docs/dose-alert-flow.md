@@ -331,10 +331,12 @@ Số trong ngoặc là số issue trong danh sách theo dõi của team.
   tối đa 3 lần (`RENOTIFY_MS`, `MAX_RENOTIFY`). Snooze từ app
   (`snooze(slot, atMillis)`) dùng cùng alarm, sau đó cũng nhắc lại tối đa 3 lần.
   Follow-up chỉ hợp lệ cho occurrence nó được đặt — đổi giờ / sang ngày mới thì bỏ.
-- **Đã trả lời (17):** app đẩy danh sách slot đã Taken/Skip hôm nay
-  (`setResolvedSlots(day, slots)`) mỗi khi `_slotState` đổi → native huỷ
-  notification đang hiện + follow-up, và không nhắc slot đó lần nữa trong ngày
-  (kể cả khi slot bị dời giờ muộn hơn).
+- **Đã trả lời (17):** app đẩy danh sách slot đã Taken/Skip của hôm nay **và
+  hôm qua** (`setResolvedSlots(day, slots)`, mỗi ngày một lần gọi) mỗi khi
+  `_slotState` / `_prevSlotState` đổi → native lưu theo ngày (`resolvedByDay`,
+  3 ngày gần nhất), huỷ notification + follow-up **của liều thuộc ngày đó**
+  (không đụng liều cùng buổi của ngày hôm sau), và không nhắc liều đó nữa (kể
+  cả khi slot bị dời giờ muộn hơn). *(Cập nhật 02/12/2026.)*
 - **Một lần cho mỗi occurrence (16):** native lưu `lastFired[slot]`. Nhắc chính
   và catch-up đều kiểm tra → không bao giờ nhắc hai lần cùng occurrence (đặt lại
   đồng hồ lùi, alarm trùng…).
@@ -350,7 +352,9 @@ Số trong ngoặc là số issue trong danh sách theo dõi của team.
 - **Tap notification (14):** intent mở app mang `pillalertSlotIndex` +
   `pillalertDay`. JS đọc **một lần** qua `consumeTappedReminder()` (cold start:
   intent của activity; đang chạy: `OnNewIntent` + event `onReminderTap`) →
-  `openDoseAlert(slot)`. Tap notification của hôm qua bị bỏ qua.
+  `openDoseAlert(slot, day)`. Tap notification của hôm qua mở **liều hôm qua**
+  nếu còn trong cửa sổ catch-up, cũ hơn thì bỏ qua. Event `onReminder` cũng
+  mang `day`. *(Cập nhật 02/12/2026.)*
 - **Chẩn đoán (5, 19):** `getStatus(channelId)` (notifications, importance của
   channel, exact alarm, quyền DND), `getDailyReminders()` thêm `armed`
   (PendingIntent `FLAG_NO_CREATE`) và `lastFired`, `scheduleTest()`.
@@ -396,8 +400,12 @@ hiện. **Chưa có nhắc lại tự động trên iOS.**
   `DisclaimerModal` đang hiện (`externalModals`, modal tự đăng ký).
 - `_pendingDoseAlerts` là **hàng đợi** (không trùng, giữ thứ tự); flush mở lần
   lượt từng slot còn hỏi được, hết hàng đợi thì chạy `checkDoseAlerts()`.
-- `doseAlertDate` lưu ngày lúc **mở** alert. Trả lời sau nửa đêm ghi lịch sử với
+- `doseAlertDate` = ngày **của liều** (không phải ngày lúc hiện popup). Mỗi mục
+  trong hàng đợi là `{ slot, date }`, nên liều 23:52 xếp hàng rồi hiện sau nửa
+  đêm vẫn là liều hôm qua. Trả lời ghi vào bảng của đúng ngày đó (`_slotState`
+  hôm nay / `_prevSlotState` hôm qua, persist `home:slotStatePrev`), lịch sử có
   `scheduledFor` = ngày đó, và **không** đánh dấu liều cùng giờ của ngày mới.
+  *(Cập nhật 02/12/2026.)*
 
 ### 6.5 Tick theo phút (24)
 

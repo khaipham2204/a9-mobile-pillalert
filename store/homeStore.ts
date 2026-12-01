@@ -5,6 +5,7 @@ import {
   loadHistory,
   loadNotes,
   loadPhotos,
+  loadPrevSlotState,
   loadSlotState,
   loadTimes,
   markFirstLaunchDone,
@@ -17,15 +18,21 @@ import {
   todayKey,
 } from "@/components/home/helpers";
 import {
+  answerDose,
+  canAskFor,
   changedSlots,
+  dropPending,
   enqueuePending,
+  isAnswered,
   isValidTime,
+  occurrenceDayFor,
   pickDueSlot,
+  previousDay,
   resolvedSlotList,
-  resolveSlotForDate,
-  rollOverDay,
+  rollSheets,
   takePending,
-  unresolveSlot,
+  type AnswerSheets,
+  type PendingAlert,
 } from "@/components/home/reminderLogic";
 import {
   DOSE_CATCH_UP_MINUTES,
@@ -37,6 +44,7 @@ import {
   STORAGE_KEY_NOTES,
   STORAGE_KEY_PHOTOS,
   STORAGE_KEY_SLOT_STATE,
+  STORAGE_KEY_SLOT_STATE_PREV,
   STORAGE_KEY_TIME,
   TIME_FIELDS,
   type DoseRecord,
@@ -161,8 +169,12 @@ type HomeState = {
   dismissSnackbar: (id?: number) => void;
   clearHistory: () => void;
 
-  /** Open the modal for a slot (notification tap), unless already answered. */
-  openDoseAlert: (slotIndex: number) => void;
+  /**
+   * Open the modal for the dose of `slotIndex` on `date` (notification, tap,
+   * Today card), unless already answered or too old to ask about. Without a
+   * date it is the slot's latest dose: 23:58 at 00:08 is yesterday's.
+   */
+  openDoseAlert: (slotIndex: number, date?: string) => void;
 
   /** A modal outside Home became visible / hidden (see DisclaimerModal). */
   pushExternalModal: () => void;
@@ -186,11 +198,13 @@ type HomeState = {
   /** Snapshot of `data` taken when Edit was pressed — lets "Undo changes"
    * restore drug quantities if Save is blocked by a missing BLE connection. */
   _dataBeforeEdit: Drug[] | null;
-  /** Slots whose dose alert arrived while blocked (another popup open) —
-   * raised one after another as soon as the screen is free again. */
-  _pendingDoseAlerts: number[];
-  /** Per-day answer sheet, persisted to MMKV. */
+  /** Dose alerts (slot + the day of that dose) that arrived while blocked
+   * (another popup open) — raised one after another once the screen is free. */
+  _pendingDoseAlerts: PendingAlert[];
+  /** Today's answer sheet, persisted to MMKV. */
   _slotState: SlotDayState;
+  /** Yesterday's answer sheet (doses answered after midnight), persisted. */
+  _prevSlotState: SlotDayState | null;
   /** slotIndex → epoch ms before which the slot stays quiet. */
   _snoozedUntil: Record<string, number>;
   /** What the Undo snackbar would revert. */
@@ -222,12 +236,41 @@ const drugsFor = (plan: Drug[], slotIndex: number) => {
 
 export const useHomeStore = create<HomeState>()(
   subscribeWithSelector((set, get) => {
+    /**
+     * Bring the answer sheets to the current day (yesterday's is kept for
+     * doses answered after midnight) and return them.
+     */
+    const rollDay = (): AnswerSheets => {
+      const s = get();
+      const sheets = rollSheets(s._slotState, s._prevSlotState, todayKey());
+      if (sheets.today !== s._slotState || sheets.prev !== s._prevSlotState) {
+        set({
+          _slotState: sheets.today,
+          _prevSlotState: sheets.prev,
+          // Snoozes are per slot and only meant for the day they were set.
+          ...(sheets.today !== s._slotState ? { _snoozedUntil: {} } : {}),
+        });
+      }
+      return sheets;
+    };
+
+    /** The dose of `slot` on `date` has tablets, is unanswered and not stale. */
+    const isAskable = (sheets: AnswerSheets, slot: number, date: string) => {
+      const { savedData, times } = get();
+      if (!activeSlots(savedData)[slot]) return false;
+      const slotMin = timeToMinutes(times[slot] ?? "");
+      return (
+        canAskFor(date, sheets.today.date, slotMin, Date.now(), DOSE_CATCH_UP_MINUTES) &&
+        !isAnswered(sheets, slot, date)
+      );
+    };
+
     /** Show the alert for `slotIndex`, belonging to `date`. */
     const presentDoseAlert = (slotIndex: number, date: string, speak = true) => {
       set((state) => ({
         doseAlertIndex: slotIndex,
         doseAlertDate: date,
-        _pendingDoseAlerts: state._pendingDoseAlerts.filter((s) => s !== slotIndex),
+        _pendingDoseAlerts: dropPending(state._pendingDoseAlerts, { slot: slotIndex, date }),
         // A new question replaces an old "Undo" offer.
         snackbar: null,
         _lastAnswer: null,
@@ -240,19 +283,30 @@ export const useHomeStore = create<HomeState>()(
       const { doseAlertIndex, doseAlertDate } = get();
       if (doseAlertIndex === null) return;
       const date = doseAlertDate ?? todayKey();
-      const today = todayKey();
-      set((state) => ({
-        history: record ? [record, ...state.history] : state.history,
-        doseAlertIndex: null,
-        doseAlertDate: null,
-        _slotState: resolveSlotForDate(state._slotState, doseAlertIndex, resolution, date, today),
-        _lastAnswer: { slotIndex: doseAlertIndex, date, resolution, record },
-        snackbar: {
-          id: ++snackbarSeq,
-          text: resolution === "taken" ? "Dose recorded as taken." : "Dose skipped.",
-          undo: true,
-        },
-      }));
+      rollDay();
+      set((state) => {
+        // Answered on the sheet of the dose's own day: yesterday's evening
+        // dose answered at 00:10 never marks tonight's evening dose.
+        const sheets = answerDose(
+          { today: state._slotState, prev: state._prevSlotState },
+          doseAlertIndex,
+          resolution,
+          date,
+        );
+        return {
+          history: record ? [record, ...state.history] : state.history,
+          doseAlertIndex: null,
+          doseAlertDate: null,
+          _slotState: sheets.today,
+          _prevSlotState: sheets.prev,
+          _lastAnswer: { slotIndex: doseAlertIndex, date, resolution, record },
+          snackbar: {
+            id: ++snackbarSeq,
+            text: resolution === "taken" ? "Dose recorded as taken." : "Dose skipped.",
+            undo: true,
+          },
+        };
+      });
       Speech.stop();
     };
 
@@ -282,6 +336,7 @@ export const useHomeStore = create<HomeState>()(
       _dataBeforeEdit: null,
       _pendingDoseAlerts: [],
       _slotState: loadSlotState(),
+      _prevSlotState: loadPrevSlotState(),
       _snoozedUntil: {},
       _lastAnswer: null,
 
@@ -483,8 +538,9 @@ export const useHomeStore = create<HomeState>()(
       handleDoseSkip: () => answer("skipped", null),
 
       snoozeDoseAlert: () => {
-        const { doseAlertIndex, times } = get();
+        const { doseAlertIndex, doseAlertDate, times } = get();
         if (doseAlertIndex === null) return;
+        const date = doseAlertDate ?? todayKey();
         const until = Date.now() + DOSE_SNOOZE_MINUTES * 60_000;
         const at = new Date(until);
         const hhmm = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
@@ -492,8 +548,8 @@ export const useHomeStore = create<HomeState>()(
           doseAlertIndex: null,
           doseAlertDate: null,
           _snoozedUntil: { ...state._snoozedUntil, [`${doseAlertIndex}`]: until },
-          // Queued copies of this slot would re-open it at once.
-          _pendingDoseAlerts: state._pendingDoseAlerts.filter((s) => s !== doseAlertIndex),
+          // Queued copies of this dose would re-open it at once.
+          _pendingDoseAlerts: dropPending(state._pendingDoseAlerts, { slot: doseAlertIndex, date }),
           _lastAnswer: null,
           snackbar: {
             id: ++snackbarSeq,
@@ -502,23 +558,36 @@ export const useHomeStore = create<HomeState>()(
           },
         }));
         Speech.stop();
-        // JS timers stop in the background: the native alarm is what rings.
-        void scheduleSnoozeReminder(doseAlertIndex, until, times[doseAlertIndex] ?? "");
+        // JS timers stop in the background: the native alarm is what rings —
+        // for this dose's own day (yesterday's, if snoozed after midnight).
+        void scheduleSnoozeReminder(doseAlertIndex, until, times[doseAlertIndex] ?? "", date);
       },
 
       undoLastAnswer: () => {
         const last = get()._lastAnswer;
         if (!last) return;
-        set((state) => ({
-          history: last.record ? state.history.filter((r) => r !== last.record) : state.history,
-          _slotState: unresolveSlot(state._slotState, last.slotIndex, last.date),
-          _lastAnswer: null,
-          snackbar: null,
-        }));
-        // Ask again so the user can pick the right answer.
+        set((state) => {
+          const sheets = answerDose(
+            { today: state._slotState, prev: state._prevSlotState },
+            last.slotIndex,
+            null,
+            last.date,
+          );
+          return {
+            history: last.record ? state.history.filter((r) => r !== last.record) : state.history,
+            _slotState: sheets.today,
+            _prevSlotState: sheets.prev,
+            _lastAnswer: null,
+            snackbar: null,
+          };
+        });
+        // Ask again (about the same day's dose) so the user can pick the right answer.
         if (isDoseAlertBlocked(get())) {
           set((state) => ({
-            _pendingDoseAlerts: enqueuePending(state._pendingDoseAlerts, last.slotIndex),
+            _pendingDoseAlerts: enqueuePending(state._pendingDoseAlerts, {
+              slot: last.slotIndex,
+              date: last.date,
+            }),
           }));
         } else {
           presentDoseAlert(last.slotIndex, last.date, false);
@@ -534,26 +603,29 @@ export const useHomeStore = create<HomeState>()(
 
       clearHistory: () => set({ history: [] }),
 
-      openDoseAlert: (slotIndex) => {
+      openDoseAlert: (slotIndex, date) => {
         if (slotIndex < 0 || slotIndex >= TIME_FIELDS.length) return;
-        // A stale OS reminder for a dose time that has no tablets any more.
-        if (!activeSlots(get().savedData)[slotIndex]) return;
-        const today = todayKey();
-        const slotState = rollOverDay(get()._slotState, today);
-        if (slotState !== get()._slotState) set({ _slotState: slotState, _snoozedUntil: {} });
-        // Already taken/skipped today — nothing to ask.
-        if (slotState.resolved[`${slotIndex}`]) return;
+        const sheets = rollDay();
+        // Every alert belongs to one dose: a reminder without a day is for
+        // the slot's latest dose (an evening re-notify at 00:08 → yesterday).
+        const day =
+          date ?? occurrenceDayFor(timeToMinutes(get().times[slotIndex] ?? ""), Date.now());
+        // No tablets any more (stale OS reminder), already taken/skipped for
+        // that day, or a dose too old to ask about — nothing to ask.
+        if (!isAskable(sheets, slotIndex, day)) return;
         // Already on screen (notification + clock tick for the same dose).
-        if (get().doseAlertIndex === slotIndex) return;
+        const { doseAlertIndex, doseAlertDate } = get();
+        if (doseAlertIndex === slotIndex && doseAlertDate === day) return;
         if (isDoseAlertBlocked(get())) {
-          // Another popup is up: queue it, the flush subscription at the
-          // bottom of this file raises it once the screen is free.
+          // Another popup is up: queue it WITH its day, the flush
+          // subscription at the bottom of this file raises it once the
+          // screen is free — even if that is after midnight.
           set((state) => ({
-            _pendingDoseAlerts: enqueuePending(state._pendingDoseAlerts, slotIndex),
+            _pendingDoseAlerts: enqueuePending(state._pendingDoseAlerts, { slot: slotIndex, date: day }),
           }));
           return;
         }
-        presentDoseAlert(slotIndex, today);
+        presentDoseAlert(slotIndex, day);
       },
 
       pushExternalModal: () =>
@@ -587,11 +659,8 @@ export const useHomeStore = create<HomeState>()(
       checkDoseAlerts: (opts) => {
         // Roll the day over first, otherwise a session that survives midnight
         // keeps yesterday's answers and never alerts again.
-        const today = todayKey();
-        const slotState = rollOverDay(get()._slotState, today);
-        if (slotState !== get()._slotState) {
-          set({ _slotState: slotState, _snoozedUntil: {} });
-        }
+        const { today: slotState } = rollDay();
+        const today = slotState.date;
 
         // Any popup open: bail WITHOUT marking anything — the flush
         // subscription re-runs this the moment the screen is free.
@@ -627,17 +696,16 @@ export const useHomeStore = create<HomeState>()(
       _flushPendingDoseAlerts: () => {
         const s = get();
         if (isDoseAlertBlocked(s)) return;
-        const today = todayKey();
-        const slotState = rollOverDay(s._slotState, today);
-        const active = activeSlots(s.savedData);
-        const { slot, rest } = takePending(
-          s._pendingDoseAlerts,
-          (i) => active[i] === true && !slotState.resolved[`${i}`],
+        const sheets = rollDay();
+        // Each queued alert keeps the day of its dose: Morning queued at
+        // 23:58 and shown after midnight is still yesterday's morning dose.
+        const { next, rest } = takePending(get()._pendingDoseAlerts, (p) =>
+          isAskable(sheets, p.slot, p.date),
         );
         set({ _pendingDoseAlerts: rest });
-        if (slot !== null) s.openDoseAlert(slot);
+        if (next) get().openDoseAlert(next.slot, next.date);
         // Covers clock ticks that bailed while blocked.
-        else s.checkDoseAlerts();
+        else get().checkDoseAlerts();
       },
     };
   }),
@@ -701,13 +769,13 @@ let reminderSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Re-arm phone reminders from the COMMITTED times and saved plan, and push
- * today's answers to the native side. Idempotent — safe on every resume.
- * `prompt: false` never opens the permission dialog (app resume).
+ * today's (and yesterday's) answers to the native side. Idempotent — safe on
+ * every resume. `prompt: false` never opens the permission dialog (app resume).
  */
 export function syncRemindersFromStore(opts: { prompt?: boolean } = {}) {
-  const { times, savedData, _slotState } = useHomeStore.getState();
+  const { times, savedData } = useHomeStore.getState();
   const result = syncSlotNotifications(times, activeSlots(savedData), opts);
-  void result.then(() => pushAnsweredSlots(_slotState));
+  void result.then(() => pushAnsweredSlots());
   return result;
 }
 
@@ -719,10 +787,21 @@ function scheduleReminderSync() {
   }, REMINDER_SYNC_DEBOUNCE_MS);
 }
 
-function pushAnsweredSlots(slotState: SlotDayState) {
-  // Only today's sheet means anything to the alarms.
-  if (slotState.date !== todayKey()) return;
-  void syncAnsweredReminders(slotState.date, resolvedSlotList(slotState));
+/**
+ * Each sheet goes to native under its own day: an evening dose answered after
+ * midnight must cancel yesterday's re-notify / notification (and only those),
+ * while today's sheet keeps guarding today's doses.
+ */
+function pushAnsweredSlots() {
+  const { _slotState, _prevSlotState, times } = useHomeStore.getState();
+  const today = todayKey();
+  const sheets = [_prevSlotState, _slotState].filter(
+    (sheet): sheet is SlotDayState =>
+      !!sheet && (sheet.date === today || sheet.date === previousDay(today)),
+  );
+  for (const sheet of sheets) {
+    void syncAnsweredReminders(sheet.date, resolvedSlotList(sheet), times);
+  }
 }
 
 useHomeStore.subscribe(
@@ -749,10 +828,16 @@ useHomeStore.subscribe(
   (history) => storage.set(STORAGE_KEY_HISTORY, JSON.stringify(history)),
 );
 
+// Both sheets in one subscription: an answer or a day roll-over that changes
+// both pushes them to native once, not twice.
 useHomeStore.subscribe(
-  (s) => s._slotState,
-  (slotState) => {
-    storage.set(STORAGE_KEY_SLOT_STATE, JSON.stringify(slotState));
-    pushAnsweredSlots(slotState);
+  (s) => [s._slotState, s._prevSlotState] as const,
+  ([slotState, prevSlotState], [before, prevBefore]) => {
+    if (slotState !== before) storage.set(STORAGE_KEY_SLOT_STATE, JSON.stringify(slotState));
+    if (prevSlotState !== prevBefore) {
+      storage.set(STORAGE_KEY_SLOT_STATE_PREV, JSON.stringify(prevSlotState));
+    }
+    pushAnsweredSlots();
   },
+  { equalityFn: (a, b) => a[0] === b[0] && a[1] === b[1] },
 );

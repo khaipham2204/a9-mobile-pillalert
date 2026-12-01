@@ -75,24 +75,20 @@ class PillAlertAlarmsModule : Module() {
       )
     }
 
-    /** One-shot "remind me later" alarm for the slot's current occurrence. */
-    AsyncFunction("snooze") { slotIndex: Int, atMillis: Double ->
+    /** One-shot "remind me later" alarm for the dose of `day` (null = the slot's latest). */
+    AsyncFunction("snooze") { slotIndex: Int, atMillis: Double, day: String? ->
       val ctx = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      AlarmScheduler.snooze(ctx, slotIndex, atMillis.toLong())
+      AlarmScheduler.snooze(ctx, slotIndex, atMillis.toLong(), day)
     }
 
-    /** Today's answered slots: clear their notification + follow-ups, don't notify again. */
+    /**
+     * The answered slots of one day (today, or yesterday for a dose answered
+     * after midnight): clear THAT day's notification + follow-ups, don't
+     * notify that dose again. Other days' answers are kept.
+     */
     AsyncFunction("setResolvedSlots") { day: String, slots: List<Int> ->
       val ctx = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      synchronized(AlarmScheduler.LOCK) {
-        ReminderStore.setResolved(ctx, day, slots.toSet())
-        if (day == ReminderTime.dayKey(System.currentTimeMillis())) {
-          for (slot in slots) {
-            AlarmScheduler.cancelFollowUp(ctx, slot)
-            ReminderNotifier.cancel(ctx, slot)
-          }
-        }
-      }
+      AlarmScheduler.resolve(ctx, day, slots.toSet())
     }
 
     /** Slot of the reminder notification that opened the app; null if none. Read once. */
@@ -112,9 +108,10 @@ class PillAlertAlarmsModule : Module() {
     }
   }
 
-  fun emitReminder(r: Reminder) {
+  /** `day`: the day of the dose this reminder is for (yesterday's after midnight). */
+  fun emitReminder(r: Reminder, day: String) {
     try {
-      sendEvent("onReminder", mapOf("id" to r.id, "slotIndex" to r.slotIndex))
+      sendEvent("onReminder", mapOf("id" to r.id, "slotIndex" to r.slotIndex, "day" to day))
     } catch (_: Exception) {
       // JS runtime not ready; the app catches up from its own clock on resume.
     }

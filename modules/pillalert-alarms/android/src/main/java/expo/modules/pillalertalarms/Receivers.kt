@@ -1,9 +1,12 @@
 package expo.modules.pillalertalarms
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
@@ -35,7 +38,7 @@ class ReminderReceiver : BroadcastReceiver() {
   }
 
   private fun onDaily(ctx: Context, slot: Int, now: Long) {
-    var emit: Reminder? = null
+    var emit: Pair<Reminder, String>? = null
     synchronized(AlarmScheduler.LOCK) {
       val r = ReminderStore.load(ctx).find { it.slotIndex == slot } ?: return
       // Arm the next occurrence first so a failure below can't break the chain.
@@ -55,30 +58,33 @@ class ReminderReceiver : BroadcastReceiver() {
 
       ReminderNotifier.post(ctx, r, day, ReminderNotifier.Kind.DUE)
       AlarmScheduler.armFollowUp(ctx, slot, now + ReminderTime.RENOTIFY_MS, 1, key)
-      emit = r
+      emit = r to day
     }
-    emit?.let { PillAlertAlarmsModule.instance?.emitReminder(it) }
+    emit?.let { (r, day) -> PillAlertAlarmsModule.instance?.emitReminder(r, day) }
   }
 
   private fun onFollowUp(ctx: Context, intent: Intent, now: Long) {
     val slot = intent.getIntExtra(AlarmScheduler.EXTRA_SLOT, -1)
     val attempt = intent.getIntExtra(AlarmScheduler.EXTRA_ATTEMPT, 0)
     val occurrence = intent.getStringExtra(AlarmScheduler.EXTRA_OCCURRENCE) ?: return
-    var emit: Reminder? = null
+    var emit: Pair<Reminder, String>? = null
     synchronized(AlarmScheduler.LOCK) {
       val r = ReminderStore.load(ctx).find { it.slotIndex == slot } ?: return
       // Moved to another time, or a new day: this follow-up is stale.
       if (!ReminderTime.followUpIsCurrent(r.hour, r.minute, now, occurrence)) return
-      val day = occurrence.substringBefore('@')
+      // The occurrence's OWN day: yesterday's for a 23:58 dose re-notified at
+      // 00:08, answered on yesterday's sheet.
+      val day = ReminderTime.dayOf(occurrence)
       if (ReminderStore.isResolved(ctx, slot, day)) return
 
       ReminderNotifier.post(ctx, r, day, ReminderNotifier.Kind.AGAIN)
       if (attempt < ReminderTime.MAX_RENOTIFY) {
         AlarmScheduler.armFollowUp(ctx, slot, now + ReminderTime.RENOTIFY_MS, attempt + 1, occurrence)
       }
-      emit = r
+      emit = r to day
     }
-    emit?.let { PillAlertAlarmsModule.instance?.emitReminder(it) }
+    // The app learns which day's dose this is: it must not ask about it as today's.
+    emit?.let { (r, day) -> PillAlertAlarmsModule.instance?.emitReminder(r, day) }
   }
 }
 
@@ -88,6 +94,8 @@ object ReminderNotifier {
 
   const val EXTRA_TAP_SLOT = "pillalertSlotIndex"
   const val EXTRA_TAP_DAY = "pillalertDay"
+  /** Day of the dose a posted notification is for (in its extras). */
+  private const val EXTRA_POSTED_DAY = "pillalertPostedDay"
   private const val TEST_TAG = "pillalert-test"
 
   fun tag(slot: Int) = "pillalert-slot-$slot"
@@ -130,6 +138,7 @@ object ReminderNotifier {
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setOnlyAlertOnce(false)
       .setAutoCancel(true)
+      .addExtras(Bundle().apply { putString(EXTRA_POSTED_DAY, day) })
       .apply { if (content != null) setContentIntent(content) }
       .build()
     try {
@@ -165,6 +174,29 @@ object ReminderNotifier {
     nm.cancel(tag(slot), 0)
     // Builds before the fixed per-slot tag used the reminder id as tag.
     ReminderStore.load(ctx).find { it.slotIndex == slot }?.let { nm.cancel(it.id, 0) }
+  }
+
+  /**
+   * Removes the slot's posted reminder only if it is for the dose of `day`:
+   * answering yesterday's evening dose must not clear tonight's reminder.
+   * Without a recorded day (posted by an older build) it can only be the
+   * slot's latest dose.
+   */
+  fun cancelFor(ctx: Context, slot: Int, day: String, now: Long) {
+    var postedDay: String? = null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      val active = try {
+        ctx.getSystemService(NotificationManager::class.java)?.activeNotifications
+      } catch (_: Exception) {
+        null
+      }
+      if (active != null) {
+        val posted = active.firstOrNull { it.tag == tag(slot) && it.id == 0 } ?: return
+        postedDay = posted.notification.extras?.getString(EXTRA_POSTED_DAY)
+      }
+    }
+    val shown = postedDay ?: AlarmScheduler.currentOccurrenceDay(ctx, slot, now)
+    if (shown == null || shown == day) cancel(ctx, slot)
   }
 }
 

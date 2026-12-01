@@ -3,6 +3,7 @@ import { Text } from "@/components/ui/text";
 import { useBluetoothStore } from "@/store/bluetoothStore";
 import { isFirmwareBusy, useFirmwareStore } from "@/store/firmwareStore";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useRef } from "react";
 import {
   ActivityIndicator,
@@ -75,18 +76,23 @@ export default function BleDevicesScreen() {
   };
 
 
-  // Show error as Alert (side effect — must be in useEffect, not render)
-  const prevError = useRef<string | null>(null);
+  // Show error as Alert (side effect — must be in useEffect, not render).
+  // Only while this screen is in front: the error of something done elsewhere
+  // (a save on Today, an old error from before this screen opened) is that
+  // screen's business, and a native alert can't be taken back once shown.
+  const isFocused = useIsFocused();
+  const prevError = useRef<string | null>(error);
   useEffect(() => {
     if (error && error !== prevError.current) {
       prevError.current = error;
+      if (!isFocused) return;
       Alert.alert("Bluetooth problem", error, [
         { text: "OK", onPress: clearError },
       ]);
     } else if (!error) {
       prevError.current = null;
     }
-  }, [error, clearError]);
+  }, [error, clearError, isFocused]);
 
   const renderDevice = ({ item }: { item: Device }) => {
     const isConnected = connectedDevice?.id === item.id;

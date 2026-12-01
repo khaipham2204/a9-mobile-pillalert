@@ -46,43 +46,121 @@ export function pickDueSlot(input: DueInput): number {
   return dueIndex;
 }
 
-// ─── Per-day answer sheet ─────────────────────────────────────────────────────
+// ─── Calendar days (local time) ───────────────────────────────────────────────
 
-/** A fresh answer sheet when the calendar day changed. */
-export function rollOverDay(state: SlotDayState, today: string): SlotDayState {
-  return state.date === today ? state : { date: today, resolved: {} };
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** Local yyyy-MM-dd of an instant (same format as todayKey()). */
+export function dayKeyOf(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** The calendar day before `day` (yyyy-MM-dd). */
+export function previousDay(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return dayKeyOf(new Date(y, m - 1, d - 1).getTime());
 }
 
 /**
- * Record an answer for the day the alert was OPENED for. An evening alert
- * answered at 00:10 belongs to yesterday: it must not mark tonight's evening
- * dose as answered, so today's sheet is returned unchanged in that case.
+ * Day of the latest occurrence of a dose time at or before `atMs` — the dose a
+ * reminder firing at `atMs` belongs to (23:58 → yesterday when it is 00:08).
+ * `earlyMs` absorbs an alarm delivered a moment before the minute.
  */
-export function resolveSlotForDate(
-  state: SlotDayState,
-  slotIndex: number,
-  resolution: SlotResolution,
-  alertDate: string,
-  today: string,
-): SlotDayState {
-  const base = rollOverDay(state, today);
-  if (slotIndex < 0 || alertDate !== base.date) return base;
-  return {
-    date: base.date,
-    resolved: { ...base.resolved, [`${slotIndex}`]: resolution },
-  };
+export function occurrenceDayFor(
+  slotMin: number | null,
+  atMs: number,
+  earlyMs = 60_000,
+): string {
+  const at = atMs + earlyMs;
+  if (slotMin === null) return dayKeyOf(at);
+  const d = new Date(at);
+  d.setHours(Math.floor(slotMin / 60), slotMin % 60, 0, 0);
+  if (d.getTime() > at) d.setDate(d.getDate() - 1);
+  return dayKeyOf(d.getTime());
 }
 
-/** Undo an answer (only if it is still on today's sheet). */
-export function unresolveSlot(
-  state: SlotDayState,
+/** Whole minutes from the dose (`day` at `slotMin`) to `nowMs`; < 0 = to come. */
+export function minutesSinceOccurrence(day: string, slotMin: number, nowMs: number): number {
+  const [y, m, d] = day.split("-").map(Number);
+  const at = new Date(y, m - 1, d, Math.floor(slotMin / 60), slotMin % 60).getTime();
+  return Math.floor((nowMs - at) / 60_000);
+}
+
+/**
+ * May the app ask about the dose of `date`? Today's always; yesterday's only
+ * while it is still within the catch-up window (an evening dose answered after
+ * midnight). Anything older is a stale notification / tap.
+ */
+export function canAskFor(
+  date: string,
+  today: string,
+  slotMin: number | null,
+  nowMs: number,
+  capMin: number,
+): boolean {
+  if (date === today) return true;
+  if (slotMin === null || date !== previousDay(today)) return false;
+  const late = minutesSinceOccurrence(date, slotMin, nowMs);
+  return late >= 0 && late <= capMin;
+}
+
+// ─── Per-day answer sheets ────────────────────────────────────────────────────
+
+/**
+ * Today's sheet plus yesterday's: a dose is answered on the sheet of the day
+ * it was planned for, so an evening dose answered after midnight is recorded
+ * for yesterday and never marks today's dose of the same time.
+ */
+export type AnswerSheets = { today: SlotDayState; prev: SlotDayState | null };
+
+/** Move to `today`: yesterday's sheet is kept, anything older dropped. */
+export function rollSheets(
+  sheet: SlotDayState,
+  prev: SlotDayState | null,
+  today: string,
+): AnswerSheets {
+  const yesterday = previousDay(today);
+  if (sheet.date === today) {
+    return { today: sheet, prev: prev?.date === yesterday ? prev : null };
+  }
+  const kept = sheet.date === yesterday ? sheet : prev?.date === yesterday ? prev : null;
+  return { today: { date: today, resolved: {} }, prev: kept };
+}
+
+/** Answered (taken / skipped) on the sheet of `date`. */
+export function isAnswered(sheets: AnswerSheets, slotIndex: number, date: string): boolean {
+  const sheet =
+    sheets.today.date === date ? sheets.today : sheets.prev?.date === date ? sheets.prev : null;
+  return !!sheet?.resolved[`${slotIndex}`];
+}
+
+/**
+ * Record (or with `null`, undo) the answer for the dose of `date` on that
+ * day's sheet. Only today's and yesterday's doses have a sheet; any other date
+ * leaves both unchanged.
+ */
+export function answerDose(
+  sheets: AnswerSheets,
   slotIndex: number,
-  alertDate: string,
-): SlotDayState {
-  if (state.date !== alertDate || !state.resolved[`${slotIndex}`]) return state;
-  const resolved = { ...state.resolved };
-  delete resolved[`${slotIndex}`];
-  return { date: state.date, resolved };
+  resolution: SlotResolution | null,
+  date: string,
+): AnswerSheets {
+  if (slotIndex < 0) return sheets;
+  const write = (sheet: SlotDayState): SlotDayState => {
+    const resolved = { ...sheet.resolved };
+    if (resolution) resolved[`${slotIndex}`] = resolution;
+    else if (resolved[`${slotIndex}`]) delete resolved[`${slotIndex}`];
+    else return sheet;
+    return { date: sheet.date, resolved };
+  };
+  if (date === sheets.today.date) return { ...sheets, today: write(sheets.today) };
+  if (date === previousDay(sheets.today.date)) {
+    const prev = sheets.prev?.date === date ? sheets.prev : { date, resolved: {} };
+    const next = write(prev);
+    return next === prev && !sheets.prev ? sheets : { ...sheets, prev: next };
+  }
+  return sheets;
 }
 
 /** Slot indexes answered on the sheet, for the native side. */
@@ -94,22 +172,31 @@ export const resolvedSlotList = (state: SlotDayState): number[] =>
 
 // ─── Pending alerts (arrived while another popup was open) ───────────────────
 
-/** Add a slot to the queue once, keeping arrival order. */
-export const enqueuePending = (queue: number[], slot: number): number[] =>
-  queue.includes(slot) ? queue : [...queue, slot];
+/** A dose alert waiting to be shown: the slot AND the day it belongs to. */
+export type PendingAlert = { slot: number; date: string };
+
+const sameAlert = (a: PendingAlert, b: PendingAlert) => a.slot === b.slot && a.date === b.date;
+
+/** Add an alert to the queue once, keeping arrival order. */
+export const enqueuePending = (queue: PendingAlert[], alert: PendingAlert): PendingAlert[] =>
+  queue.some((q) => sameAlert(q, alert)) ? queue : [...queue, alert];
+
+/** The queue without `alert`. */
+export const dropPending = (queue: PendingAlert[], alert: PendingAlert): PendingAlert[] =>
+  queue.filter((q) => !sameAlert(q, alert));
 
 /**
- * Next queued slot still worth asking about, and the queue without it (and
+ * Next queued alert still worth asking about, and the queue without it (and
  * without anything skipped on the way).
  */
 export function takePending(
-  queue: number[],
-  isAskable: (slot: number) => boolean,
-): { slot: number | null; rest: number[] } {
+  queue: PendingAlert[],
+  isAskable: (alert: PendingAlert) => boolean,
+): { next: PendingAlert | null; rest: PendingAlert[] } {
   for (let i = 0; i < queue.length; i++) {
-    if (isAskable(queue[i])) return { slot: queue[i], rest: queue.slice(i + 1) };
+    if (isAskable(queue[i])) return { next: queue[i], rest: queue.slice(i + 1) };
   }
-  return { slot: null, rest: [] };
+  return { next: null, rest: [] };
 }
 
 // ─── Draft times while editing ────────────────────────────────────────────────
