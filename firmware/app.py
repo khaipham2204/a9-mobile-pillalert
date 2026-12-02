@@ -437,39 +437,41 @@ def update_pill_slot_leds(periods):
         slot_led.value(1 if qty >= 1 else 0)
 
 
-# Dòng đầu: chữ "PillAlert" bên trái, 1 icon pin bên phải; ruột được tô theo
-# pixel tỉ lệ với % pin. Đang sạc -> thêm tia sét bên trái icon.
+# Dòng đầu: chữ "PillAlert" bên trái, 1 icon pin bên phải.
+# Bình thường: ruột được tô theo pixel tỉ lệ với % pin.
+# Đang sạc: chỉ vẽ vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp
+# pin bị đẩy lên nên % đo được không đúng).
 #
-#      ##  ####################
-#     ##   #                  #
-#    ##    # ##########       ##
-#   #####  # ##########       ##   <- ruột (fill) rộng BATTERY_ICON_INNER_W px
-#     ##   # ##########       ##
-#    ##    # ##########       ##
-#   ##     #                  #
-#   #      ####################
+#   ######################           ######################
+#   #                    #           #                    #
+#   # ##########         ###         #          ##        ###
+#   # ##########         ###         #         ##         ###
+#   # ##########         ###         #        ####        ###
+#   # ##########         ###         #         ##         ###
+#   # ##########         ###         #        ##          ###
+#   #                    #           #                    #
+#   ######################           ######################
+#        đang dùng pin                     đang sạc
 HEADER_TITLE = "PillAlert"
 OLED_WIDTH = 128
-BATTERY_ICON_BODY_W = 20    # px, thân pin (gồm viền)
-BATTERY_ICON_H = 8          # px, bằng chiều cao chữ
+BATTERY_ICON_BODY_W = 22    # px, thân pin (gồm viền)
+BATTERY_ICON_H = 9          # px; dòng nội dung kế tiếp cách 10px nên còn 1px trống
 BATTERY_ICON_NUB_W = 2      # px, cực dương
-BATTERY_ICON_NUB_H = 4      # px
+BATTERY_ICON_NUB_H = 5      # px
 # Ruột: cách viền 1px mỗi bên -> rộng = thân - 2 viền - 2 khe
 BATTERY_ICON_INNER_W = BATTERY_ICON_BODY_W - 4
 BATTERY_ICON_INNER_H = BATTERY_ICON_H - 4
 BATTERY_ICON_W = BATTERY_ICON_BODY_W + BATTERY_ICON_NUB_W
+# Tia sét nằm giữa thân pin, cách viền trên/dưới 1px
 CHARGE_BOLT = (
-    "...##",
-    "..##.",
-    ".##..",
-    "#####",
-    "..##.",
-    ".##..",
-    "##...",
-    "#....",
+    "..##",
+    ".##.",
+    "####",
+    ".##.",
+    "##..",
 )
 CHARGE_BOLT_W = len(CHARGE_BOLT[0])
-CHARGE_BOLT_GAP = 2         # px, giữa tia sét và icon pin
+CHARGE_BOLT_H = len(CHARGE_BOLT)
 # Dòng chữ đầu tiên (y=OLED_Y_OFFSET) dành cho header, nội dung bắt đầu từ dòng 2
 BATTERY_ROW_Y = OLED_Y_OFFSET
 
@@ -495,26 +497,29 @@ def draw_charge_bolt(x, y):
 
 
 def draw_battery_row(y=BATTERY_ROW_Y):
-    """Vẽ 1 icon pin, ruột tô tỉ lệ với % pin; đang sạc thì thêm tia sét.
-    Không rõ % pin (chưa hàn cầu phân áp/nhiễu): đang cắm USB thì vẫn vẽ
-    vỏ pin rỗng + tia sét (board chạy nguồn ngoài), không cắm thì ẩn icon."""
+    """Vẽ 1 icon pin. Đang sạc: vỏ pin + tia sét ở giữa (kể cả khi chưa đo
+    được % pin). Không sạc: ruột tô tỉ lệ với % pin; chưa đo được % (chưa hàn
+    cầu phân áp/nhiễu) thì ẩn icon."""
+
+    x = OLED_WIDTH - BATTERY_ICON_W  # căn phải
+
+    if battery_charging:
+        draw_battery_icon(x, y, 0)
+        draw_charge_bolt(
+            x + (BATTERY_ICON_BODY_W - CHARGE_BOLT_W) // 2,
+            y + (BATTERY_ICON_H - CHARGE_BOLT_H) // 2,
+        )
+        return
 
     if battery_percent is None:
-        if not battery_charging:
-            return
-        filled_px = 0
-    else:
-        percent = max(0, min(100, battery_percent))
-        filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
-        # pin còn >0% thì vẫn hiện ít nhất 1 vạch
-        if percent > 0 and filled_px == 0:
-            filled_px = 1
+        return
 
-    # Căn phải
-    x = OLED_WIDTH - BATTERY_ICON_W
+    percent = max(0, min(100, battery_percent))
+    filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
+    # pin còn >0% thì vẫn hiện ít nhất 1 vạch
+    if percent > 0 and filled_px == 0:
+        filled_px = 1
     draw_battery_icon(x, y, filled_px)
-    if battery_charging:
-        draw_charge_bolt(x - CHARGE_BOLT_GAP - CHARGE_BOLT_W, y)
 
 
 def draw_header():
