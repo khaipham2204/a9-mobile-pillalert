@@ -1190,20 +1190,27 @@ def battery_single_icon_and_charging_bolt():
         oled = app.oled
         y = app.BATTERY_ROW_Y
         x = app.OLED_WIDTH - app.BATTERY_ICON_W
-        bolt_x = x - app.CHARGE_BOLT_GAP - app.CHARGE_BOLT_W
+        W, H = app.BATTERY_ICON_BODY_W, app.BATTERY_ICON_H
 
         def header():
             oled.fill(0)
             app.draw_battery_row()
-            return oled.ascii(bolt_x, y, app.OLED_WIDTH - bolt_x, app.BATTERY_ICON_H)
+            # chừa 6px bên trái để chắc không có gì vẽ ngoài icon
+            return oled.ascii(x - 6, y - 1, app.BATTERY_ICON_W + 6, H + 2)
+
+        def body(art):
+            return [row[6 + 1 : 6 + W - 1] for row in art[2 : 2 + H - 2]]
+
+        def check_frame(art):
+            assert all(row[:6] == "......" for row in art), "|".join(art)
+            assert art[0] == art[-1] == "." * len(art[0]), "|".join(art)  # cao đúng H
+            assert art[1][6 : 6 + W] == "#" * W and art[H][6 : 6 + W] == "#" * W
 
         assert app.battery_charging is False
         art = header()
-        # 1 icon duy nhất: không có pixel nào bên trái icon (không tia sét,
-        # không icon thứ 2), ruột tô 1 phần.
-        assert all(row[: x - bolt_x] == "." * (x - bolt_x) for row in art), art
-        inner = art[2][x - bolt_x + 2 : x - bolt_x + 2 + app.BATTERY_ICON_INNER_W]
-        assert 0 < inner.count("#") < app.BATTERY_ICON_INNER_W, art
+        check_frame(art)
+        inner = art[3][6 + 2 : 6 + 2 + app.BATTERY_ICON_INNER_W]
+        assert 0 < inner.count("#") < app.BATTERY_ICON_INNER_W, "|".join(art)
 
         FakePin.levels = {"WL_GPIO2": 1}  # cắm USB
         app.render_requested = False
@@ -1212,19 +1219,23 @@ def battery_single_icon_and_charging_bolt():
         CLOCK.now_ms += app.CHARGE_READ_INTERVAL_MS
         app.update_battery_state()
         assert app.battery_charging is True and app.render_requested
+
+        # Đang sạc: vỏ pin + tia sét ở giữa, không tô ruột
         art = header()
-        bolt = [row[: app.CHARGE_BOLT_W] for row in art]
-        assert bolt == list(app.CHARGE_BOLT), "|".join(art)
         for row in art:
             print("      " + row)
+        check_frame(art)
+        inside = body(art)  # phần trong viền
+        lit = [(r, c) for r, row in enumerate(inside) for c, ch in enumerate(row) if ch == "#"]
+        assert len(lit) == "".join(app.CHARGE_BOLT).count("#"), "|".join(art)
+        rows = [r for r, _ in lit]
+        cols = [c for _, c in lit]
+        assert min(rows) >= 1 and max(rows) <= len(inside) - 2  # cách viền 1px
+        assert abs((min(cols) + max(cols)) - (len(inside[0]) - 1)) <= 1  # giữa
 
-        # Không đo được % pin nhưng đang cắm USB -> vỏ pin rỗng + tia sét
+        # Không đo được % pin nhưng đang sạc -> vẫn vỏ pin + tia sét
         app.battery_percent = None
-        art = header()
-        assert [row[: app.CHARGE_BOLT_W] for row in art] == list(app.CHARGE_BOLT), "|".join(art)
-        assert art[0][x - bolt_x : x - bolt_x + app.BATTERY_ICON_BODY_W] == "#" * app.BATTERY_ICON_BODY_W
-        inner = art[2][x - bolt_x + 2 : x - bolt_x + 2 + app.BATTERY_ICON_INNER_W]
-        assert "#" not in inner, art
+        assert header() == art
         # ... rút USB -> ẩn hẳn
         app.battery_charging = False
         assert "#" not in "".join(header())
