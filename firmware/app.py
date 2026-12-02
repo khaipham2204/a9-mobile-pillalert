@@ -99,6 +99,17 @@ BATTERY_MAX_PLAUSIBLE_V = 4.5
 BATTERY_MAX_SPREAD_V = 0.4
 BATTERY_AVERAGE_COUNT = 5  # trung bình trượt 5 lần đo (~25 s)
 
+# Phát hiện đang sạc -> icon pin có tia sét.
+# Pico W / Pico 2 W: "WL_GPIO2" (chân của chip wifi) = 1 khi có 5V ở VBUS, tức
+# là đang cắm USB vào cổng của Pico. Mạch sạc lấy nguồn từ VBUS thì cắm USB =
+# đang sạc. Nếu mạch sạc (vd TP4056) có cổng USB riêng không đi qua VBUS: nối
+# chân CHRG của nó vào 1 GPIO trống, đặt CHARGE_SENSE_PIN = số GPIO đó và
+# CHARGE_SENSE_ACTIVE_LOW = True (CHRG kéo xuống 0 khi đang sạc, nhả ra khi đầy).
+# None = không phát hiện sạc.
+CHARGE_SENSE_PIN = "WL_GPIO2"
+CHARGE_SENSE_ACTIVE_LOW = False
+CHARGE_READ_INTERVAL_MS = 1000
+
 # (điện áp, %) ước lượng cho LiPo 1 cell (3.7V danh định) khi xả nhẹ.
 # Chỉnh lại bằng đồng hồ vạn năng nếu sai lệch nhiều.
 BATTERY_LIPO_CURVE = (
@@ -315,6 +326,30 @@ def read_battery_percent():
     return battery_voltage_to_percent(average)
 
 
+charge_sense = None
+if CHARGE_SENSE_PIN is not None:
+    try:
+        if CHARGE_SENSE_ACTIVE_LOW:
+            charge_sense = Pin(CHARGE_SENSE_PIN, Pin.IN, Pin.PULL_UP)
+        else:
+            charge_sense = Pin(CHARGE_SENSE_PIN, Pin.IN)
+    except Exception as err:
+        print("Charge sense unavailable:", err)
+
+
+def read_charging():
+    """True khi đang sạc; không có/không đọc được chân báo sạc -> False."""
+
+    if charge_sense is None:
+        return False
+    try:
+        level = charge_sense.value()
+    except Exception as err:
+        print("Failed to read charge pin:", err)
+        return False
+    return (level == 0) if CHARGE_SENSE_ACTIVE_LOW else (level == 1)
+
+
 # ---------- STATE ----------
 is_connected = False
 
@@ -350,6 +385,8 @@ pending_alarms = []         # alarm đến hạn khi alarm khác đang kêu -> k
 
 battery_percent = None  # None = chưa đo được / không rõ
 last_battery_read_ms = None
+battery_charging = False
+last_charge_read_ms = None
 
 # Nhãn hiển thị cho dòng thông báo trên OLED (rút gọn để vừa 16 ký tự/dòng)
 DAY_PERIOD_LABELS = {
@@ -398,28 +435,39 @@ def update_pill_slot_leds(periods):
         slot_led.value(1 if qty >= 1 else 0)
 
 
-# Dòng đầu: chữ "PillAlert" bên trái, 3 icon pin bên phải. Mỗi icon =
-# 1/3 (~33%) dung lượng, ruột được tô theo pixel nên thể hiện chính xác cả
-# phần lẻ của 1 icon.
+# Dòng đầu: chữ "PillAlert" bên trái, 1 icon pin bên phải; ruột được tô theo
+# pixel tỉ lệ với % pin. Đang sạc -> thêm tia sét bên trái icon.
 #
-#   ############
-#   #          ##
-#   # ######   ##   <- ruột (fill) rộng BATTERY_ICON_INNER_W px
-#   #          ##
-#   ############
+#      ##  ####################
+#     ##   #                  #
+#    ##    # ##########       ##
+#   #####  # ##########       ##   <- ruột (fill) rộng BATTERY_ICON_INNER_W px
+#     ##   # ##########       ##
+#    ##    # ##########       ##
+#   ##     #                  #
+#   #      ####################
 HEADER_TITLE = "PillAlert"
 OLED_WIDTH = 128
-BATTERY_ICON_COUNT = 3
-BATTERY_ICON_BODY_W = 12    # px, thân pin (gồm viền)
-BATTERY_ICON_H = 7          # px
-BATTERY_ICON_NUB_W = 1      # px, cực dương
-BATTERY_ICON_NUB_H = 3      # px
-BATTERY_ICON_GAP = 2        # px, khoảng cách giữa các icon
+BATTERY_ICON_BODY_W = 20    # px, thân pin (gồm viền)
+BATTERY_ICON_H = 8          # px, bằng chiều cao chữ
+BATTERY_ICON_NUB_W = 2      # px, cực dương
+BATTERY_ICON_NUB_H = 4      # px
 # Ruột: cách viền 1px mỗi bên -> rộng = thân - 2 viền - 2 khe
 BATTERY_ICON_INNER_W = BATTERY_ICON_BODY_W - 4
 BATTERY_ICON_INNER_H = BATTERY_ICON_H - 4
-BATTERY_ICON_STEP = BATTERY_ICON_BODY_W + BATTERY_ICON_NUB_W + BATTERY_ICON_GAP
-BATTERY_ROW_W = BATTERY_ICON_COUNT * BATTERY_ICON_STEP - BATTERY_ICON_GAP
+BATTERY_ICON_W = BATTERY_ICON_BODY_W + BATTERY_ICON_NUB_W
+CHARGE_BOLT = (
+    "...##",
+    "..##.",
+    ".##..",
+    "#####",
+    "..##.",
+    ".##..",
+    "##...",
+    "#....",
+)
+CHARGE_BOLT_W = len(CHARGE_BOLT[0])
+CHARGE_BOLT_GAP = 2         # px, giữa tia sét và icon pin
 # Dòng chữ đầu tiên (y=0) dành cho header, nội dung bắt đầu từ dòng 2
 BATTERY_ROW_Y = 0
 
@@ -437,28 +485,34 @@ def draw_battery_icon(x, y, fill_px):
         oled.fill_rect(x + 2, y + 2, fill_px, BATTERY_ICON_INNER_H, 1)
 
 
+def draw_charge_bolt(x, y):
+    for row, bits in enumerate(CHARGE_BOLT):
+        for col, bit in enumerate(bits):
+            if bit == "#":
+                oled.pixel(x + col, y + row, 1)
+
+
 def draw_battery_row(y=BATTERY_ROW_Y):
-    """Vẽ 3 icon pin; tổng phần ruột được tô tỉ lệ với % pin.
-    Không rõ % pin (không có cầu phân áp/nhiễu) -> không vẽ icon."""
+    """Vẽ 1 icon pin, ruột tô tỉ lệ với % pin; đang sạc thì thêm tia sét.
+    Không rõ % pin (chưa hàn cầu phân áp/nhiễu): đang cắm USB thì vẫn vẽ
+    vỏ pin rỗng + tia sét (board chạy nguồn ngoài), không cắm thì ẩn icon."""
 
     if battery_percent is None:
-        return
-
-    total_px = BATTERY_ICON_COUNT * BATTERY_ICON_INNER_W
-
-    percent = max(0, min(100, battery_percent))
-    filled_px = (percent * total_px + 50) // 100
-    # pin còn >0% thì vẫn hiện ít nhất 1 vạch
-    if percent > 0 and filled_px == 0:
-        filled_px = 1
+        if not battery_charging:
+            return
+        filled_px = 0
+    else:
+        percent = max(0, min(100, battery_percent))
+        filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
+        # pin còn >0% thì vẫn hiện ít nhất 1 vạch
+        if percent > 0 and filled_px == 0:
+            filled_px = 1
 
     # Căn phải
-    x = OLED_WIDTH - BATTERY_ROW_W
-    for _ in range(BATTERY_ICON_COUNT):
-        icon_fill = max(0, min(BATTERY_ICON_INNER_W, filled_px))
-        draw_battery_icon(x, y, icon_fill)
-        filled_px -= BATTERY_ICON_INNER_W
-        x += BATTERY_ICON_STEP
+    x = OLED_WIDTH - BATTERY_ICON_W
+    draw_battery_icon(x, y, filled_px)
+    if battery_charging:
+        draw_charge_bolt(x - CHARGE_BOLT_GAP - CHARGE_BOLT_W, y)
 
 
 def draw_header():
@@ -958,13 +1012,27 @@ def update_alarm_outputs(local_seconds=None):
 
 
 def update_battery_state(force=False):
-    """Đọc lại % pin mỗi BATTERY_READ_INTERVAL_MS. Bỏ qua khi buzzer/alarm
-    đang chạy (sụt áp do buzzer làm sai số đo)."""
+    """Đọc lại trạng thái sạc mỗi CHARGE_READ_INTERVAL_MS và % pin mỗi
+    BATTERY_READ_INTERVAL_MS. Bỏ qua đo % khi buzzer/alarm đang chạy (sụt áp
+    do buzzer làm sai số đo)."""
 
     global battery_percent
     global last_battery_read_ms
+    global battery_charging
+    global last_charge_read_ms
 
     now_ticks = time.ticks_ms()
+
+    if (
+        force
+        or last_charge_read_ms is None
+        or time.ticks_diff(now_ticks, last_charge_read_ms) >= CHARGE_READ_INTERVAL_MS
+    ):
+        last_charge_read_ms = now_ticks
+        charging = read_charging()
+        if charging != battery_charging:
+            battery_charging = charging
+            request_render()
 
     if (
         not force

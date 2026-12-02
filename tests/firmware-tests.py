@@ -68,10 +68,13 @@ def make_time_module():
 class FakePin:
     OUT = 1
     IN = 0
+    PULL_UP = 1
+    levels = {}  # mức đọc được của chân input theo tên/số chân (vd "WL_GPIO2")
 
     def __init__(self, pin, mode=None, value=0):
         self.pin = pin
         self._value = value
+        self._input = mode == FakePin.IN
 
     def init(self, mode=None, value=None):
         if value is not None:
@@ -79,6 +82,8 @@ class FakePin:
 
     def value(self, v=None):
         if v is None:
+            if self._input:
+                return FakePin.levels.get(self.pin, 0)
             return self._value
         self._value = v
 
@@ -237,6 +242,7 @@ class FakeOled:
         FakeOled.instances += 1
         self.lines = []
         self.shown = []
+        self.px = set()
 
     def init_display(self):
         pass
@@ -247,16 +253,29 @@ class FakeOled:
 
     def fill(self, c):
         self.lines = []
+        self.px = set()
 
     def text(self, s, x, y, c=1):
         assert all(32 <= ord(ch) < 127 for ch in s), "non-ASCII on OLED: %r" % s
         self.lines.append(s)
 
-    def rect(self, *a):
-        pass
+    def rect(self, x, y, w, h, c=1):
+        for i in range(w):
+            self.px.update({(x + i, y), (x + i, y + h - 1)})
+        for j in range(h):
+            self.px.update({(x, y + j), (x + w - 1, y + j)})
 
-    def fill_rect(self, *a):
-        pass
+    def fill_rect(self, x, y, w, h, c=1):
+        self.px.update((x + i, y + j) for i in range(w) for j in range(h))
+
+    def pixel(self, x, y, c=1):
+        self.px.add((x, y))
+
+    def ascii(self, x0, y0, w, h):
+        return [
+            "".join("#" if (x, y) in self.px else "." for x in range(x0, x0 + w))
+            for y in range(y0, y0 + h)
+        ]
 
     def show(self, *a):
         if FakeOled.fail_show:
@@ -1158,6 +1177,60 @@ def battery_floating_pin_is_unknown_and_average_used():
     assert app.battery_percent is None  # bỏ qua khi buzzer kêu
     app.alarm_is_active = False
     FakeADC.raw = 30000
+
+
+@test
+def battery_single_icon_and_charging_bolt():
+    fs = FakeFS()
+    rtc = FakeRTC(local_to_utc(2026, 11, 30, 7, 0))
+    FakeADC.raw, FakeADC.noise = 37500, 0  # ~3.78 V
+    FakePin.levels = {"WL_GPIO2": 0}  # rút USB
+    try:
+        ota, app = start_app(fs, rtc)
+        oled = app.oled
+        y = app.BATTERY_ROW_Y
+        x = app.OLED_WIDTH - app.BATTERY_ICON_W
+        bolt_x = x - app.CHARGE_BOLT_GAP - app.CHARGE_BOLT_W
+
+        def header():
+            oled.fill(0)
+            app.draw_battery_row()
+            return oled.ascii(bolt_x, y, app.OLED_WIDTH - bolt_x, app.BATTERY_ICON_H)
+
+        assert app.battery_charging is False
+        art = header()
+        # 1 icon duy nhất: không có pixel nào bên trái icon (không tia sét,
+        # không icon thứ 2), ruột tô 1 phần.
+        assert all(row[: x - bolt_x] == "." * (x - bolt_x) for row in art), art
+        inner = art[2][x - bolt_x + 2 : x - bolt_x + 2 + app.BATTERY_ICON_INNER_W]
+        assert 0 < inner.count("#") < app.BATTERY_ICON_INNER_W, art
+
+        FakePin.levels = {"WL_GPIO2": 1}  # cắm USB
+        app.render_requested = False
+        app.update_battery_state()  # chưa tới 1 s -> chưa đọc lại
+        assert app.battery_charging is False
+        CLOCK.now_ms += app.CHARGE_READ_INTERVAL_MS
+        app.update_battery_state()
+        assert app.battery_charging is True and app.render_requested
+        art = header()
+        bolt = [row[: app.CHARGE_BOLT_W] for row in art]
+        assert bolt == list(app.CHARGE_BOLT), "|".join(art)
+        for row in art:
+            print("      " + row)
+
+        # Không đo được % pin nhưng đang cắm USB -> vỏ pin rỗng + tia sét
+        app.battery_percent = None
+        art = header()
+        assert [row[: app.CHARGE_BOLT_W] for row in art] == list(app.CHARGE_BOLT), "|".join(art)
+        assert art[0][x - bolt_x : x - bolt_x + app.BATTERY_ICON_BODY_W] == "#" * app.BATTERY_ICON_BODY_W
+        inner = art[2][x - bolt_x + 2 : x - bolt_x + 2 + app.BATTERY_ICON_INNER_W]
+        assert "#" not in inner, art
+        # ... rút USB -> ẩn hẳn
+        app.battery_charging = False
+        assert "#" not in "".join(header())
+    finally:
+        FakePin.levels = {}
+        FakeADC.raw = 30000
 
 
 # ---- misc ----
