@@ -17,6 +17,7 @@
 | Buzzer active (qua NPN) | GP15 |
 | 6 LED slot thuốc | GP6, GP7, GP8, GP9, GP13, GP14 |
 | Đo pin (ADC, cần cầu phân áp) | GP26 |
+| Báo đang sạc (icon pin có tia sét) | `WL_GPIO2` = có 5V ở VBUS (cắm USB vào Pico), không cần nối thêm. Mạch sạc có cổng USB riêng: nối chân CHRG (TP4056) vào GPIO trống, sửa `CHARGE_SENSE_PIN` / `CHARGE_SENSE_ACTIVE_LOW` trong `app.py` |
 
 ## Nạp lần đầu (USB) — chỉ làm 1 lần
 
