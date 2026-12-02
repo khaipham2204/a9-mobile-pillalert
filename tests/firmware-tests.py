@@ -1037,8 +1037,15 @@ def battery_single_icon_and_charging_bolt():
         for row in art:
             print("      " + row)
 
-        # Không đo được % pin -> không vẽ gì, kể cả khi đang sạc
+        # Không đo được % pin nhưng đang cắm USB -> vỏ pin rỗng + tia sét
         app.battery_percent = None
+        art = header()
+        assert [row[: app.CHARGE_BOLT_W] for row in art] == list(app.CHARGE_BOLT), "|".join(art)
+        assert art[0][x - bolt_x : x - bolt_x + app.BATTERY_ICON_BODY_W] == "#" * app.BATTERY_ICON_BODY_W
+        inner = art[2][x - bolt_x + 2 : x - bolt_x + 2 + app.BATTERY_ICON_INNER_W]
+        assert "#" not in inner, art
+        # ... rút USB -> ẩn hẳn
+        app.battery_charging = False
         assert "#" not in "".join(header())
     finally:
         FakePin.levels = {}
