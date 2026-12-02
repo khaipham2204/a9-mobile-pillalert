@@ -18,7 +18,66 @@
 | Buzzer thụ động (PWM, 3 kHz) | GP16 |
 | 6 LED slot thuốc (slot 1..6) | GP6, GP7, GP8, GP9, GP13, GP14 |
 | Đo pin (ADC, cần cầu phân áp) | GP26 |
-| Báo đang sạc (icon pin có tia sét) | `WL_GPIO2` = có 5V ở VBUS (cắm USB vào Pico), không cần nối thêm. Mạch sạc có cổng USB riêng: nối chân CHRG (TP4056) vào GPIO trống, sửa `CHARGE_SENSE_PIN` / `CHARGE_SENSE_ACTIVE_LOW` trong `app.py`. Chưa đo được % pin (chưa hàn cầu phân áp GP26) mà đang cắm USB → hiện vỏ pin rỗng + tia sét; không cắm USB → ẩn icon |
+| Báo đang sạc (icon pin có tia sét) | `WL_GPIO2` (có 5V ở VBUS), không cần nối thêm — xem [Đo pin và báo sạc](#đo-pin-và-báo-sạc) |
+
+## Đo pin và báo sạc
+
+### Cầu phân áp đo pin (GP26)
+
+Pin LiPo đầy ~4.2 V mà ADC chỉ chịu tối đa 3.3 V, nên phải chia đôi điện áp
+bằng 2 điện trở bằng nhau rồi mới đưa vào GP26. Không nối thẳng pin vào GP26.
+
+```
+ Pin (+) / B+ của module sạc ──┐
+                               │
+                            [R1 100 kΩ]
+                               │
+                               ├────────────┬──────► GP26 / ADC0 (chân 31)
+                               │            │
+                            [R2 100 kΩ]  [C 100 nF]  (C tuỳ chọn, cho số đo ổn định)
+                               │            │
+ Pin (−) / B− của module sạc ──┴────────────┴──────► GND (AGND chân 33)
+```
+
+| Nối | Tới |
+| --- | --- |
+| Cực + của pin (hoặc B+ / BAT+ của module sạc) | đầu trên R1 |
+| Điểm giữa R1–R2 | GP26 (chân 31) |
+| Đầu dưới R2 | GND chung (AGND chân 33, hoặc chân 3/8/13/18/23/28/38) |
+| Tụ 100 nF (tuỳ chọn) | giữa GP26 và GND |
+
+- R1 = R2 (100 kΩ + 100 kΩ) → `BATTERY_VOLTAGE_DIVIDER = 2.0`. Dùng cặp khác
+  (vd 47 k + 47 k, 10 k + 10 k) vẫn đúng miễn là 2 điện trở bằng nhau;
+  không bằng nhau thì đổi hệ số thành `(R1 + R2) / R2`.
+- Pin 4.2 V → GP26 nhận 2.1 V (an toàn). Cầu 100 k + 100 k tiêu ~21 µA liên tục.
+- GND của pin, module sạc và Pico phải chung nhau.
+- Lấy điện áp ở cực pin, không lấy ở đầu ra mạch boost 5 V (đầu ra boost luôn
+  ~5 V nên không biết pin còn bao nhiêu, và 5 V/2 = 2.5 V vẫn sai).
+- Chưa hàn cầu phân áp thì GP26 thả nổi → firmware coi là "không rõ % pin".
+
+### Báo đang sạc
+
+- Mặc định dùng `WL_GPIO2` của Pico W / Pico 2 W: = 1 khi có 5 V ở VBUS (cắm
+  USB vào cổng của Pico). Mạch sạc lấy nguồn từ VBUS thì như vậy là đủ, không
+  cần nối thêm. Lưu ý: pin đầy mà vẫn cắm USB thì vẫn hiện tia sét.
+- Module sạc có cổng USB riêng (không qua VBUS của Pico), vd TP4056: nối chân
+  **CHRG** của module vào 1 GPIO trống (vd **GP27**, chân vật lý 32), rồi trong
+  `app.py` đặt `CHARGE_SENSE_PIN = 27` và `CHARGE_SENSE_ACTIVE_LOW = True`.
+  CHRG là open-drain, kéo xuống 0 khi đang sạc và nhả ra khi đầy; firmware tự
+  bật điện trở kéo lên bên trong nên không cần điện trở ngoài.
+
+```
+ TP4056 CHRG ─────────────────────► GP27 (chân 32)   [tuỳ chọn]
+ TP4056 GND  ─────────────────────► GND
+```
+
+### Icon trên OLED
+
+| Trạng thái | Icon |
+| --- | --- |
+| Đang sạc | vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp pin bị đẩy lên nên % đo được không đúng) |
+| Dùng pin, đo được % | vỏ pin, ruột tô theo % |
+| Dùng pin, chưa đo được % (chưa hàn cầu phân áp) | ẩn icon |
 
 ## Nạp lần đầu (USB) — chỉ làm 1 lần
 
