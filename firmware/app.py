@@ -496,16 +496,19 @@ def draw_charge_bolt(x, y):
 
 def draw_battery_row(y=BATTERY_ROW_Y):
     """Vẽ 1 icon pin, ruột tô tỉ lệ với % pin; đang sạc thì thêm tia sét.
-    Không rõ % pin (không có cầu phân áp/nhiễu) -> không vẽ icon."""
+    Không rõ % pin (chưa hàn cầu phân áp/nhiễu): đang cắm USB thì vẫn vẽ
+    vỏ pin rỗng + tia sét (board chạy nguồn ngoài), không cắm thì ẩn icon."""
 
     if battery_percent is None:
-        return
-
-    percent = max(0, min(100, battery_percent))
-    filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
-    # pin còn >0% thì vẫn hiện ít nhất 1 vạch
-    if percent > 0 and filled_px == 0:
-        filled_px = 1
+        if not battery_charging:
+            return
+        filled_px = 0
+    else:
+        percent = max(0, min(100, battery_percent))
+        filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
+        # pin còn >0% thì vẫn hiện ít nhất 1 vạch
+        if percent > 0 and filled_px == 0:
+            filled_px = 1
 
     # Căn phải
     x = OLED_WIDTH - BATTERY_ICON_W
