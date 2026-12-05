@@ -69,12 +69,14 @@ class FakePin:
     OUT = 1
     IN = 0
     PULL_UP = 1
-    levels = {}  # mức đọc được của chân input theo tên/số chân (vd "WL_GPIO2")
+    PULL_DOWN = 2
+    levels = {}  # mức ép lên chân input theo số chân; không có -> theo pull
 
-    def __init__(self, pin, mode=None, value=0):
+    def __init__(self, pin, mode=None, pull=None, value=0):
         self.pin = pin
         self._value = value
         self._input = mode == FakePin.IN
+        self._pull = pull
 
     def init(self, mode=None, value=None):
         if value is not None:
@@ -83,20 +85,27 @@ class FakePin:
     def value(self, v=None):
         if v is None:
             if self._input:
-                return FakePin.levels.get(self.pin, 0)
+                default = 1 if self._pull == FakePin.PULL_UP else 0
+                return FakePin.levels.get(self.pin, default)
             return self._value
         self._value = v
 
 
 class FakeADC:
-    raw = 30000  # ~3.02 V after divider -> plausible
+    raw = 30000  # ~3.02 V after divider -> plausible (chân đo pin GP26)
     noise = 0
+    raws = {}  # giá trị riêng theo chân, vd {27: ...} cho IN+ của TP4056
 
     def __init__(self, pin):
         self.i = 0
+        self.pin = pin
 
     def read_u16(self):
         self.i += 1
+        if self.pin in FakeADC.raws:
+            return FakeADC.raws[self.pin]
+        if self.pin != 26:
+            return 0
         return FakeADC.raw + (FakeADC.noise if self.i % 2 else 0)
 
 
@@ -202,7 +211,10 @@ class FakeOled:
         self.px.update((x + i, y + j) for i in range(w) for j in range(h))
 
     def pixel(self, x, y, c=1):
-        self.px.add((x, y))
+        if c:
+            self.px.add((x, y))
+        else:
+            self.px.discard((x, y))
 
     def ascii(self, x0, y0, w, h):
         return [
@@ -998,12 +1010,17 @@ def battery_floating_pin_is_unknown_and_average_used():
     FakeADC.raw = 30000
 
 
+def usb_in_raw(volts):
+    """Giá trị ADC GP27 khi IN+ của TP4056 = volts (qua cầu 10k/15k)."""
+    return int(volts / (25 / 15) / 3.3 * 65535)
+
+
 @test
-def battery_single_icon_and_charging_bolt():
+def battery_icon_charging_and_full():
     fs = FakeFS()
     rtc = FakeRTC(local_to_utc(2026, 11, 30, 7, 0))
-    FakeADC.raw, FakeADC.noise = 37500, 0  # ~3.78 V
-    FakePin.levels = {"WL_GPIO2": 0}  # rút USB
+    FakeADC.raw, FakeADC.noise = 37500, 0  # pin ~3.78 V
+    FakeADC.raws, FakePin.levels = {}, {}  # chưa cắm sạc, chưa hàn dây
     try:
         ota, app = start_app(fs, rtc)
         oled = app.oled
@@ -1017,49 +1034,77 @@ def battery_single_icon_and_charging_bolt():
             # chừa 6px bên trái để chắc không có gì vẽ ngoài icon
             return oled.ascii(x - 6, y - 1, app.BATTERY_ICON_W + 6, H + 2)
 
-        def body(art):
+        def inside(art):  # phần trong viền thân pin
             return [row[6 + 1 : 6 + W - 1] for row in art[2 : 2 + H - 2]]
 
         def check_frame(art):
             assert all(row[:6] == "......" for row in art), "|".join(art)
-            assert art[0] == art[-1] == "." * len(art[0]), "|".join(art)  # cao đúng H
+            assert art[0] == art[-1] == "." * len(art[0]), "|".join(art)
             assert art[1][6 : 6 + W] == "#" * W and art[H][6 : 6 + W] == "#" * W
 
-        assert app.battery_charging is False
+        def step():
+            CLOCK.now_ms += app.CHARGE_READ_INTERVAL_MS
+            app.update_battery_state()
+
+        # Không cắm sạc: ruột tô 1 phần theo %
+        assert app.charge_state == app.CHARGE_NONE
         art = header()
         check_frame(art)
-        inner = art[3][6 + 2 : 6 + 2 + app.BATTERY_ICON_INNER_W]
-        assert 0 < inner.count("#") < app.BATTERY_ICON_INNER_W, "|".join(art)
+        fill = art[3][6 + 2 : 6 + 2 + app.BATTERY_ICON_INNER_W]
+        assert 0 < fill.count("#") < app.BATTERY_ICON_INNER_W, "|".join(art)
 
-        FakePin.levels = {"WL_GPIO2": 1}  # cắm USB
+        # Cắm USB vào TP4056 (IN+ 5V), STDBY chưa kéo xuống -> đang sạc
+        FakeADC.raws = {27: usb_in_raw(5.0)}
         app.render_requested = False
         app.update_battery_state()  # chưa tới 1 s -> chưa đọc lại
-        assert app.battery_charging is False
-        CLOCK.now_ms += app.CHARGE_READ_INTERVAL_MS
-        app.update_battery_state()
-        assert app.battery_charging is True and app.render_requested
-
-        # Đang sạc: vỏ pin + tia sét ở giữa, không tô ruột
+        assert app.charge_state == app.CHARGE_NONE
+        step()
+        assert app.charge_state == app.CHARGE_CHARGING and app.render_requested
         art = header()
+        print("      charging:")
         for row in art:
             print("      " + row)
         check_frame(art)
-        inside = body(art)  # phần trong viền
-        lit = [(r, c) for r, row in enumerate(inside) for c, ch in enumerate(row) if ch == "#"]
+        lit = [(r, c) for r, row in enumerate(inside(art)) for c, ch in enumerate(row) if ch == "#"]
         assert len(lit) == "".join(app.CHARGE_BOLT).count("#"), "|".join(art)
         rows = [r for r, _ in lit]
         cols = [c for _, c in lit]
-        assert min(rows) >= 1 and max(rows) <= len(inside) - 2  # cách viền 1px
-        assert abs((min(cols) + max(cols)) - (len(inside[0]) - 1)) <= 1  # giữa
+        assert min(rows) >= 1 and max(rows) <= H - 4  # cách viền 1px
+        assert abs((min(cols) + max(cols)) - (W - 3)) <= 1  # nằm giữa
 
-        # Không đo được % pin nhưng đang sạc -> vẫn vỏ pin + tia sét
+        # Chưa đo được % pin nhưng đang sạc -> vẫn hiện
         app.battery_percent = None
         assert header() == art
-        # ... rút USB -> ẩn hẳn
-        app.battery_charging = False
-        assert "#" not in "".join(header())
+
+        # STDBY kéo xuống -> sạc đầy: ruột tô kín, tick khoét ở giữa
+        FakePin.levels = {28: 0}
+        step()
+        assert app.charge_state == app.CHARGE_FULL
+        art = header()
+        print("      full:")
+        for row in art:
+            print("      " + row)
+        check_frame(art)
+        body = [row[6 + 2 : 6 + 2 + app.BATTERY_ICON_INNER_W] for row in art[3 : 3 + app.BATTERY_ICON_INNER_H]]
+        holes = sum(row.count(".") for row in body)
+        assert holes == "".join(app.FULL_CHECK).count("#"), "|".join(art)
+
+        # STDBY = 0 nhưng không có IN+ (TP4056 không có điện) -> bỏ qua
+        FakeADC.raws = {27: usb_in_raw(0.3)}
+        step()
+        assert app.charge_state == app.CHARGE_NONE
+        assert "#" not in "".join(header())  # % chưa đo được -> ẩn
+
+        # Đọc IN+ lỗi -> coi như không sạc, không crash
+        class Boom:
+            def read_u16(self):
+                raise OSError("adc")
+        orig = app.usb_in_adc
+        app.usb_in_adc = Boom()
+        assert app.read_charge_state() == app.CHARGE_NONE
+        app.usb_in_adc = orig
     finally:
-        FakePin.levels = {}
+        FakePin.levels, FakeADC.raws = {}, {}
         FakeADC.raw = 30000
 
 

@@ -16,67 +16,67 @@
 | RTC DS1302 | CE/RST GP10, I/O GP11, SCLK GP12 |
 | Buzzer active (qua NPN) | GP15 |
 | 6 LED slot thuốc | GP6, GP7, GP8, GP9, GP13, GP14 |
-| Đo pin (ADC, cần cầu phân áp) | GP26 |
-| Báo đang sạc (icon pin có tia sét) | `WL_GPIO2` (có 5V ở VBUS), không cần nối thêm — xem [Đo pin và báo sạc](#đo-pin-và-báo-sạc) |
+| Đo điện áp pin (ADC0, cầu phân áp R9/R10) | GP26 (chân 31) |
+| Báo có USB sạc: IN+ của TP4056 (ADC1, cầu phân áp R11/R12) | GP27 (chân 32) |
+| Báo sạc đầy: STDBY của TP4056 (qua R13) | GP28 (chân 34) |
 
 ## Đo pin và báo sạc
 
-### Cầu phân áp đo pin (GP26)
+Bổ sung cho sơ đồ Pillbox_new (xem trang 2 của [docs/hardware/PCB_rev-pin-sac.pdf](../docs/hardware/PCB_rev-pin-sac.pdf)). Module
+TP4056 có cổng micro-USB riêng và Output+ đi qua công tắc vào VSYS, còn VBUS
+của Pico để trống, nên firmware không thể biết đang sạc nếu không nối thêm dây.
+Ba chân còn trống liền nhau GP26, GP27, GP28 (chân 31, 32, 34; AGND chân 33 ở
+giữa) dùng cho phần pin:
 
-Pin LiPo đầy ~4.2 V mà ADC chỉ chịu tối đa 3.3 V, nên phải chia đôi điện áp
-bằng 2 điện trở bằng nhau rồi mới đưa vào GP26. Không nối thẳng pin vào GP26.
+| Chân | Nối với | Linh kiện thêm | Firmware |
+| --- | --- | --- | --- |
+| GP26 / ADC0 (31) | lưới `3.7v` (sau công tắc *1) | R9 100 k, R10 100 k, C1 100 nF | `BATTERY_ADC_PIN = 26` |
+| GP27 / ADC1 (32) | pad **IN+** (5 V USB) của module TP4056 | R11 10 k, R12 15 k | `USB_IN_ADC_PIN = 27` |
+| GP28 (34) | chân **STDBY** của TP4056 (catot LED xanh "đầy") | R13 4.7 k | `CHARGE_FULL_PIN = 28` |
+| AGND (33) | GND chung của 3 cầu phân áp | — | — |
 
 ```
- Pin (+) / B+ của module sạc ──┐
-                               │
-                            [R1 100 kΩ]
-                               │
-                               ├────────────┬──────► GP26 / ADC0 (chân 31)
-                               │            │
-                            [R2 100 kΩ]  [C 100 nF]  (C tuỳ chọn, cho số đo ổn định)
-                               │            │
- Pin (−) / B− của module sạc ──┴────────────┴──────► GND (AGND chân 33)
+ lưới 3.7v (sau công tắc) ──[R9 100k]──┬──[R10 100k]──┬── GND
+                                       │              │
+                                       ├──[C1 100nF]──┘
+                                       └────────────────► GP26 (chân 31)
+
+ TP4056 IN+ (5V USB) ──────[R11 10k]───┬──[R12 15k]──── GND
+                                       └────────────────► GP27 (chân 32)
+
+ TP4056 STDBY (chân 6) ────[R13 4.7k]──────────────────► GP28 (chân 34)
+                                     (kéo lên 3.3V bên trong Pico)
 ```
 
-| Nối | Tới |
-| --- | --- |
-| Cực + của pin (hoặc B+ / BAT+ của module sạc) | đầu trên R1 |
-| Điểm giữa R1–R2 | GP26 (chân 31) |
-| Đầu dưới R2 | GND chung (AGND chân 33, hoặc chân 3/8/13/18/23/28/38) |
-| Tụ 100 nF (tuỳ chọn) | giữa GP26 và GND |
+**Cách firmware đọc**
 
-- R1 = R2 (100 kΩ + 100 kΩ) → `BATTERY_VOLTAGE_DIVIDER = 2.0`. Dùng cặp khác
-  (vd 47 k + 47 k, 10 k + 10 k) vẫn đúng miễn là 2 điện trở bằng nhau;
-  không bằng nhau thì đổi hệ số thành `(R1 + R2) / R2`.
-- Pin 4.2 V → GP26 nhận 2.1 V (an toàn). Cầu 100 k + 100 k tiêu ~21 µA liên tục.
+| IN+ (GP27) | STDBY (GP28) | Trạng thái | Icon |
+| --- | --- | --- | --- |
+| < 4 V | (bỏ qua) | không cắm sạc | ruột tô theo % pin (GP26); chưa đo được % thì ẩn |
+| ≥ 4 V | 1 | đang sạc | vỏ pin + tia sét ở giữa |
+| ≥ 4 V | 0 | sạc đầy | ruột tô kín + dấu tick |
+
+- **GP26:** pin 4.2 V → GP26 nhận 2.1 V. Cầu 100 k + 100 k tiêu ~21 µA, và vì
+  nằm sau công tắc nên tắt máy thì không tốn pin. Hai điện trở phải bằng nhau
+  (`BATTERY_VOLTAGE_DIVIDER = 2.0`); không bằng thì đổi hệ số thành
+  `(R9 + R10) / R10`.
+- **GP27:** 5 V × 15 / (10 + 15) = 3.0 V (5.5 V → 3.3 V, vẫn an toàn). Đọc bằng
+  ADC nên chân chưa hàn (thả nổi) vẫn đọc ra "không sạc".
+- **GP28:** STDBY là open-drain: kéo xuống 0 khi sạc xong, thả nổi khi đang
+  sạc. Module TP4056 không đưa STDBY ra pad: hàn dây vào chân 6 của IC, hoặc vào
+  chân của LED xanh/“đầy” phía nối với IC (không phải phía nối điện trở 1 k).
+  Kiểm tra bằng đồng hồ: cắm sạc với pin đã đầy thì điểm đó ≈ 0 V. R13 hạn dòng
+  vì phía LED được kéo lên 5 V; không dùng CHRG vì STDBY + IN+ đã đủ phân biệt
+  3 trạng thái.
+- STDBY/CHRG chỉ có nghĩa khi TP4056 có điện, nên firmware chỉ đọc GP28 khi
+  IN+ ≥ 4 V.
 - GND của pin, module sạc và Pico phải chung nhau.
-- Lấy điện áp ở cực pin, không lấy ở đầu ra mạch boost 5 V (đầu ra boost luôn
-  ~5 V nên không biết pin còn bao nhiêu, và 5 V/2 = 2.5 V vẫn sai).
-- Chưa hàn cầu phân áp thì GP26 thả nổi → firmware coi là "không rõ % pin".
 
-### Báo đang sạc
-
-- Mặc định dùng `WL_GPIO2` của Pico W / Pico 2 W: = 1 khi có 5 V ở VBUS (cắm
-  USB vào cổng của Pico). Mạch sạc lấy nguồn từ VBUS thì như vậy là đủ, không
-  cần nối thêm. Lưu ý: pin đầy mà vẫn cắm USB thì vẫn hiện tia sét.
-- Module sạc có cổng USB riêng (không qua VBUS của Pico), vd TP4056: nối chân
-  **CHRG** của module vào 1 GPIO trống (vd **GP27**, chân vật lý 32), rồi trong
-  `app.py` đặt `CHARGE_SENSE_PIN = 27` và `CHARGE_SENSE_ACTIVE_LOW = True`.
-  CHRG là open-drain, kéo xuống 0 khi đang sạc và nhả ra khi đầy; firmware tự
-  bật điện trở kéo lên bên trong nên không cần điện trở ngoài.
-
-```
- TP4056 CHRG ─────────────────────► GP27 (chân 32)   [tuỳ chọn]
- TP4056 GND  ─────────────────────► GND
-```
-
-### Icon trên OLED
-
-| Trạng thái | Icon |
-| --- | --- |
-| Đang sạc | vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp pin bị đẩy lên nên % đo được không đúng) |
-| Dùng pin, đo được % | vỏ pin, ruột tô theo % |
-| Dùng pin, chưa đo được % (chưa hàn cầu phân áp) | ẩn icon |
+**Khuyên thêm (không bắt buộc cho báo sạc): diode D1.** Hiện Output+ → công
+tắc → VSYS nối thẳng. Khi cắm USB vào cổng của Pico (nạp code), 5 V từ VBUS đi
+qua diode trong Pico ra VSYS rồi ngược về pin mà không qua TP4056. Thêm diode
+Schottky D1 (SS14 / 1N5817) từ lưới `3.7v` (anode) vào VSYS chân 39 (cathode),
+và lấy GP26 ở phía anode (trước D1) để đo đúng điện áp pin.
 
 ## Nạp lần đầu (USB) — chỉ làm 1 lần
 
