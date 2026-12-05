@@ -60,7 +60,7 @@ OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu c
 # - Buzzer active 3V qua NPN S8050: GP15 (mức 1 = kêu)
 # - 6 LED slot thuốc: slot1 GP6, slot2 GP9, slot3 GP14, slot4 GP13,
 #   slot5 GP8, slot6 GP7
-# - Pin: GP26 đo điện áp pin, GP27 đo IN+ của TP4056, GP28 = STDBY
+# - Pin: GP26 đo điện áp pin, GP27 đo +5V của TP4056, GP28 = STDBY
 #   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
 # Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W.
 # (main.py có bản sao các chân buzzer/LED cho vòng alarm tối thiểu ở safe mode)
@@ -95,9 +95,8 @@ ALARM_CATCHUP_MINUTES = 5
 MAX_PENDING_ALARMS = 6
 
 # Pin LiPo đo qua cầu phân áp 2 điện trở bằng nhau (vd 100k + 100k) nối vào
-# GP26 (ADC0, chân vật lý 31): R9 + R10 lấy từ lưới 3.7v sau công tắc (xem
-# firmware/README.md, mục Đo pin và báo sạc). Sơ đồ Pillbox_new gốc chưa có,
-# cần hàn thêm thì % pin mới đúng. Không được nối thẳng pin vào GP26 vì pin đầy
+# GP26 (ADC0, chân vật lý 31): khối MEASURE của bản vẽ (R1 + R2 100k, C1
+# 104) lấy từ lưới 3.7v sau công tắc. Không được nối thẳng pin vào GP26 vì pin đầy
 # ~4.2V trong khi ADC chỉ chịu tối đa 3.3V.
 BATTERY_ADC_PIN = 26
 BATTERY_VOLTAGE_DIVIDER = 2.0  # 2 điện trở bằng nhau -> chia đôi điện áp
@@ -109,19 +108,19 @@ BATTERY_MAX_PLAUSIBLE_V = 4.5
 BATTERY_MAX_SPREAD_V = 0.4
 BATTERY_AVERAGE_COUNT = 5  # trung bình trượt 5 lần đo (~25 s)
 
-# Trạng thái sạc, đọc từ module sạc TP4056 (sơ đồ Pillbox_new). Module có
-# cổng micro-USB riêng, không đi qua VBUS của Pico, nên không dùng được chân
-# báo VBUS của Pico W để biết đang sạc.
-# - GP27 (ADC1, chân 32): điện áp IN+ (5V từ cổng USB của TP4056) qua cầu
-#   phân áp R11 10k (trên) + R12 15k (dưới) -> 5V thành 3.0V. Có USB sạc khi
-#   điện áp IN+ > USB_IN_MIN_V.
-# - GP28 (chân 34): chân STDBY của TP4056 (catot LED xanh "đầy") qua R13 4.7k.
+# Trạng thái sạc, đọc từ module sạc TP4056 (bản vẽ Pillbox_new rev B). Cổng
+# type-C cấp điện thẳng vào TP4056, không đi qua VBUS của Pico, nên không
+# dùng được chân báo VBUS của Pico W để biết đang sạc.
+# - GP27 (ADC1, chân 32): điện áp +5V của TP4056 (chân 5 của U2, từ cổng
+#   type-C) qua cầu phân áp R5 10k (trên) + R6 15k (dưới) -> 5V thành 3.0V.
+#   Có điện sạc khi điện áp +5V > USB_IN_MIN_V.
+# - GP28 (chân 34): chân STDBY của TP4056 (catot LED xanh "đầy") qua R7 4.7k.
 #   Firmware bật điện trở kéo lên trong. STDBY = 0 khi đã sạc đầy.
-#   (STDBY/CHRG chỉ có nghĩa khi có IN+, nên chỉ đọc STDBY khi có USB.)
+#   (STDBY/CHRG chỉ có nghĩa khi TP4056 có điện, nên chỉ đọc STDBY khi có +5V.)
 # Chưa hàn: GP27 thả nổi đo < 1V, GP28 kéo lên = 1 -> "không sạc".
 # Đặt None để tắt từng phần.
 USB_IN_ADC_PIN = 27
-USB_IN_VOLTAGE_DIVIDER = (10 + 15) / 15  # (R11 + R12) / R12
+USB_IN_VOLTAGE_DIVIDER = (10 + 15) / 15  # (R5 + R6) / R6
 USB_IN_MIN_V = 4.0
 CHARGE_FULL_PIN = 28
 CHARGE_READ_INTERVAL_MS = 1000
