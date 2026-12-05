@@ -58,6 +58,8 @@ STATE_BAK_FILE = "/pill_alert_state.json.bak"
 # - RTC DS3231: I2C1, SDA GP2, SCL GP3, địa chỉ 0x68
 # - LED trạng thái GP15, buzzer thụ động (PWM) GP16
 # - 6 LED slot thuốc: GP6, GP7, GP8, GP9, GP13, GP14 (slot 1..6)
+# - Pin: GP26 đo điện áp pin, GP27 đo IN+ của TP4056, GP28 = STDBY
+#   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
 # (main.py có bản sao các chân buzzer/LED/RTC cho vòng alarm tối thiểu ở safe mode)
 OLED_I2C_ID = 0
 OLED_SDA_PIN = 4
@@ -99,16 +101,26 @@ BATTERY_MAX_PLAUSIBLE_V = 4.5
 BATTERY_MAX_SPREAD_V = 0.4
 BATTERY_AVERAGE_COUNT = 5  # trung bình trượt 5 lần đo (~25 s)
 
-# Phát hiện đang sạc -> icon pin có tia sét.
-# Pico W / Pico 2 W: "WL_GPIO2" (chân của chip wifi) = 1 khi có 5V ở VBUS, tức
-# là đang cắm USB vào cổng của Pico. Mạch sạc lấy nguồn từ VBUS thì cắm USB =
-# đang sạc. Nếu mạch sạc (vd TP4056) có cổng USB riêng không đi qua VBUS: nối
-# chân CHRG của nó vào 1 GPIO trống, đặt CHARGE_SENSE_PIN = số GPIO đó và
-# CHARGE_SENSE_ACTIVE_LOW = True (CHRG kéo xuống 0 khi đang sạc, nhả ra khi đầy).
-# None = không phát hiện sạc.
-CHARGE_SENSE_PIN = "WL_GPIO2"
-CHARGE_SENSE_ACTIVE_LOW = False
+# Trạng thái sạc, đọc từ module sạc TP4056 (sơ đồ Pillbox_new). Module có
+# cổng micro-USB riêng, không đi qua VBUS của Pico, nên không dùng được chân
+# báo VBUS của Pico W để biết đang sạc.
+# - GP27 (ADC1, chân 32): điện áp IN+ (5V từ cổng USB của TP4056) qua cầu
+#   phân áp R11 10k (trên) + R12 15k (dưới) -> 5V thành 3.0V. Có USB sạc khi
+#   điện áp IN+ > USB_IN_MIN_V.
+# - GP28 (chân 34): chân STDBY của TP4056 (catot LED xanh "đầy") qua R13 4.7k.
+#   Firmware bật điện trở kéo lên trong. STDBY = 0 khi đã sạc đầy.
+#   (STDBY/CHRG chỉ có nghĩa khi có IN+, nên chỉ đọc STDBY khi có USB.)
+# Chưa hàn: GP27 thả nổi đo < 1V, GP28 kéo lên = 1 -> "không sạc".
+# Đặt None để tắt từng phần.
+USB_IN_ADC_PIN = 27
+USB_IN_VOLTAGE_DIVIDER = (10 + 15) / 15  # (R11 + R12) / R12
+USB_IN_MIN_V = 4.0
+CHARGE_FULL_PIN = 28
 CHARGE_READ_INTERVAL_MS = 1000
+
+CHARGE_NONE = 0      # không cắm sạc
+CHARGE_CHARGING = 1  # đang sạc
+CHARGE_FULL = 2      # cắm sạc, pin đã đầy
 
 # (điện áp, %) ước lượng cho LiPo 1 cell (3.7V danh định) khi xả nhẹ.
 # Chỉnh lại bằng đồng hồ vạn năng nếu sai lệch nhiều.
@@ -326,28 +338,46 @@ def read_battery_percent():
     return battery_voltage_to_percent(average)
 
 
-charge_sense = None
-if CHARGE_SENSE_PIN is not None:
+usb_in_adc = None
+charge_full_pin = None
+if USB_IN_ADC_PIN is not None:
     try:
-        if CHARGE_SENSE_ACTIVE_LOW:
-            charge_sense = Pin(CHARGE_SENSE_PIN, Pin.IN, Pin.PULL_UP)
-        else:
-            charge_sense = Pin(CHARGE_SENSE_PIN, Pin.IN)
+        usb_in_adc = ADC(USB_IN_ADC_PIN)
     except Exception as err:
-        print("Charge sense unavailable:", err)
-
-
-def read_charging():
-    """True khi đang sạc; không có/không đọc được chân báo sạc -> False."""
-
-    if charge_sense is None:
-        return False
+        print("USB-in sense unavailable:", err)
+if CHARGE_FULL_PIN is not None:
     try:
-        level = charge_sense.value()
+        charge_full_pin = Pin(CHARGE_FULL_PIN, Pin.IN, Pin.PULL_UP)
     except Exception as err:
-        print("Failed to read charge pin:", err)
-        return False
-    return (level == 0) if CHARGE_SENSE_ACTIVE_LOW else (level == 1)
+        print("Charge-full pin unavailable:", err)
+
+
+def read_usb_in_voltage(samples=8):
+    total = 0
+    for _ in range(samples):
+        total += usb_in_adc.read_u16()
+    return total / samples * 3.3 * USB_IN_VOLTAGE_DIVIDER / 65535
+
+
+def read_charge_state():
+    """CHARGE_NONE / CHARGE_CHARGING / CHARGE_FULL. Lỗi đọc -> CHARGE_NONE."""
+
+    if usb_in_adc is None:
+        return CHARGE_NONE
+    try:
+        if read_usb_in_voltage() < USB_IN_MIN_V:
+            return CHARGE_NONE
+    except Exception as err:
+        print("Failed to read USB-in:", err)
+        return CHARGE_NONE
+
+    if charge_full_pin is not None:
+        try:
+            if charge_full_pin.value() == 0:
+                return CHARGE_FULL
+        except Exception as err:
+            print("Failed to read charge-full pin:", err)
+    return CHARGE_CHARGING
 
 
 # ---------- STATE ----------
@@ -385,7 +415,7 @@ pending_alarms = []         # alarm đến hạn khi alarm khác đang kêu -> k
 
 battery_percent = None  # None = chưa đo được / không rõ
 last_battery_read_ms = None
-battery_charging = False
+charge_state = CHARGE_NONE
 last_charge_read_ms = None
 
 # Nhãn hiển thị cho dòng thông báo trên OLED (rút gọn để vừa 16 ký tự/dòng)
@@ -436,20 +466,21 @@ def update_pill_slot_leds(periods):
 
 
 # Dòng đầu: chữ "PillAlert" bên trái, 1 icon pin bên phải.
-# Bình thường: ruột được tô theo pixel tỉ lệ với % pin.
-# Đang sạc: chỉ vẽ vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp
-# pin bị đẩy lên nên % đo được không đúng).
+# - Dùng pin: ruột được tô theo pixel tỉ lệ với % pin.
+# - Đang sạc: chỉ vẽ vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp
+#   pin bị đẩy lên nên % đo được không đúng).
+# - Sạc đầy (vẫn cắm sạc): ruột tô kín, dấu tick khoét ở giữa.
 #
-#   ######################           ######################
-#   #                    #           #                    #
-#   # ##########         ###         #          ##        ###
-#   # ##########         ###         #         ##         ###
-#   # ##########         ###         #        ####        ###
-#   # ##########         ###         #         ##         ###
-#   # ##########         ###         #        ##          ###
-#   #                    #           #                    #
-#   ######################           ######################
-#        đang dùng pin                     đang sạc
+#   ######################    ######################    ######################
+#   #                    #    #                    #    #                    #
+#   # ##########         ###  #          ##        ###  # ###########.###### ###
+#   # ##########         ###  #         ##         ###  # ##########..###### ###
+#   # ##########         ###  #        ####        ###  # #####.###..####### ###
+#   # ##########         ###  #         ##         ###  # #####..#..######## ###
+#   # ##########         ###  #        ##          ###  # ######...######### ###
+#   #                    #    #                    #    #                    #
+#   ######################    ######################    ######################
+#        đang dùng pin               đang sạc                  sạc đầy
 HEADER_TITLE = "PillAlert"
 OLED_WIDTH = 128
 BATTERY_ICON_BODY_W = 22    # px, thân pin (gồm viền)
@@ -467,6 +498,14 @@ CHARGE_BOLT = (
     "####",
     ".##.",
     "##..",
+)
+# Dấu tick (pixel tắt) khoét giữa ruột đã tô kín khi sạc đầy
+FULL_CHECK = (
+    "......#",
+    ".....##",
+    "#...##.",
+    "##.##..",
+    ".###...",
 )
 CHARGE_BOLT_W = len(CHARGE_BOLT[0])
 CHARGE_BOLT_H = len(CHARGE_BOLT)
@@ -487,26 +526,32 @@ def draw_battery_icon(x, y, fill_px):
         oled.fill_rect(x + 2, y + 2, fill_px, BATTERY_ICON_INNER_H, 1)
 
 
-def draw_charge_bolt(x, y):
-    for row, bits in enumerate(CHARGE_BOLT):
+def draw_bitmap_centered(x, y, bitmap, color):
+    """Vẽ bitmap ("#" = pixel) vào giữa thân pin có góc trái trên (x, y)."""
+
+    x += (BATTERY_ICON_BODY_W - len(bitmap[0])) // 2
+    y += (BATTERY_ICON_H - len(bitmap)) // 2
+    for row, bits in enumerate(bitmap):
         for col, bit in enumerate(bits):
             if bit == "#":
-                oled.pixel(x + col, y + row, 1)
+                oled.pixel(x + col, y + row, color)
 
 
 def draw_battery_row(y=BATTERY_ROW_Y):
-    """Vẽ 1 icon pin. Đang sạc: vỏ pin + tia sét ở giữa (kể cả khi chưa đo
-    được % pin). Không sạc: ruột tô tỉ lệ với % pin; chưa đo được % (chưa hàn
-    cầu phân áp/nhiễu) thì ẩn icon."""
+    """Vẽ 1 icon pin theo charge_state / battery_percent (xem hình ở trên).
+    Đang sạc hay sạc đầy thì vẽ kể cả khi chưa đo được % pin. Dùng pin mà
+    chưa đo được % (chưa hàn cầu phân áp/nhiễu) thì ẩn icon."""
 
     x = OLED_WIDTH - BATTERY_ICON_W  # căn phải
 
-    if battery_charging:
+    if charge_state == CHARGE_CHARGING:
         draw_battery_icon(x, y, 0)
-        draw_charge_bolt(
-            x + (BATTERY_ICON_BODY_W - CHARGE_BOLT_W) // 2,
-            y + (BATTERY_ICON_H - CHARGE_BOLT_H) // 2,
-        )
+        draw_bitmap_centered(x, y, CHARGE_BOLT, 1)
+        return
+
+    if charge_state == CHARGE_FULL:
+        draw_battery_icon(x, y, BATTERY_ICON_INNER_W)
+        draw_bitmap_centered(x, y, FULL_CHECK, 0)
         return
 
     if battery_percent is None:
@@ -1023,7 +1068,7 @@ def update_battery_state(force=False):
 
     global battery_percent
     global last_battery_read_ms
-    global battery_charging
+    global charge_state
     global last_charge_read_ms
 
     now_ticks = time.ticks_ms()
@@ -1034,9 +1079,9 @@ def update_battery_state(force=False):
         or time.ticks_diff(now_ticks, last_charge_read_ms) >= CHARGE_READ_INTERVAL_MS
     ):
         last_charge_read_ms = now_ticks
-        charging = read_charging()
-        if charging != battery_charging:
-            battery_charging = charging
+        state = read_charge_state()
+        if state != charge_state:
+            charge_state = state
             request_render()
 
     if (
