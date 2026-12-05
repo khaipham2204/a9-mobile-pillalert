@@ -58,7 +58,7 @@ STATE_BAK_FILE = "/pill_alert_state.json.bak"
 # - RTC DS3231: I2C1, SDA GP2, SCL GP3, địa chỉ 0x68
 # - LED trạng thái GP15, buzzer thụ động (PWM) GP16
 # - 6 LED slot thuốc: GP6, GP7, GP8, GP9, GP13, GP14 (slot 1..6)
-# - Pin: GP26 đo điện áp pin, GP27 đo IN+ của TP4056, GP28 = STDBY
+# - Pin: GP26 đo điện áp pin, GP27 đo +5V của TP4056, GP28 = STDBY
 #   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
 # (main.py có bản sao các chân buzzer/LED/RTC cho vòng alarm tối thiểu ở safe mode)
 OLED_I2C_ID = 0
@@ -101,19 +101,19 @@ BATTERY_MAX_PLAUSIBLE_V = 4.5
 BATTERY_MAX_SPREAD_V = 0.4
 BATTERY_AVERAGE_COUNT = 5  # trung bình trượt 5 lần đo (~25 s)
 
-# Trạng thái sạc, đọc từ module sạc TP4056 (sơ đồ Pillbox_new). Module có
-# cổng micro-USB riêng, không đi qua VBUS của Pico, nên không dùng được chân
-# báo VBUS của Pico W để biết đang sạc.
-# - GP27 (ADC1, chân 32): điện áp IN+ (5V từ cổng USB của TP4056) qua cầu
-#   phân áp R11 10k (trên) + R12 15k (dưới) -> 5V thành 3.0V. Có USB sạc khi
-#   điện áp IN+ > USB_IN_MIN_V.
-# - GP28 (chân 34): chân STDBY của TP4056 (catot LED xanh "đầy") qua R13 4.7k.
+# Trạng thái sạc, đọc từ module sạc TP4056 (bản vẽ Pillbox_new rev B). Cổng
+# type-C cấp điện thẳng vào TP4056, không đi qua VBUS của Pico, nên không
+# dùng được chân báo VBUS của Pico W để biết đang sạc.
+# - GP27 (ADC1, chân 32): điện áp +5V của TP4056 (chân 5 của U2, từ cổng
+#   type-C) qua cầu phân áp R5 10k (trên) + R6 15k (dưới) -> 5V thành 3.0V.
+#   Có điện sạc khi điện áp +5V > USB_IN_MIN_V.
+# - GP28 (chân 34): chân STDBY của TP4056 (catot LED xanh "đầy") qua R7 4.7k.
 #   Firmware bật điện trở kéo lên trong. STDBY = 0 khi đã sạc đầy.
-#   (STDBY/CHRG chỉ có nghĩa khi có IN+, nên chỉ đọc STDBY khi có USB.)
+#   (STDBY/CHRG chỉ có nghĩa khi TP4056 có điện, nên chỉ đọc STDBY khi có +5V.)
 # Chưa hàn: GP27 thả nổi đo < 1V, GP28 kéo lên = 1 -> "không sạc".
 # Đặt None để tắt từng phần.
 USB_IN_ADC_PIN = 27
-USB_IN_VOLTAGE_DIVIDER = (10 + 15) / 15  # (R11 + R12) / R12
+USB_IN_VOLTAGE_DIVIDER = (10 + 15) / 15  # (R5 + R6) / R6
 USB_IN_MIN_V = 4.0
 CHARGE_FULL_PIN = 28
 CHARGE_READ_INTERVAL_MS = 1000
