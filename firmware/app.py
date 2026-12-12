@@ -74,6 +74,9 @@ DS1302_IO_PIN = 11
 DS1302_SCLK_PIN = 12
 # Số lần đọc RTC hỏng liên tiếp (~10 lần/giây) trước khi báo lỗi trên OLED
 RTC_ERROR_THRESHOLD = 30
+# Giây đọc từ RTC không đổi quá lâu = dao động (thạch anh) không chạy: chip
+# vẫn trả giờ hợp lệ nhưng đứng yên -> coi như đọc lỗi, dùng ticks_ms thay.
+RTC_STALL_MS = 5000
 
 LED_PIN = "LED"
 
@@ -397,6 +400,8 @@ rtc_last_good_seconds = None   # epoch (của firmware) lần đọc RTC tốt g
 rtc_last_good_ticks_ms = 0
 rtc_fail_count = 0
 rtc_error = False
+rtc_seen_seconds = None        # giá trị giây RTC lần cuối thấy thay đổi
+rtc_seen_ticks_ms = 0
 
 alarm_times = []          # [(17, 30), (18, 0), ...] - đã sort, dùng để trigger/next-alarm
 # Vị trí GỐC trong mảng "time" gửi lên quyết định buổi, vd time[0]=morning,
@@ -632,10 +637,17 @@ def read_utc_seconds():
     global rtc_last_good_ticks_ms
     global rtc_fail_count
     global rtc_error
+    global rtc_seen_seconds
+    global rtc_seen_ticks_ms
 
     now_ticks = time.ticks_ms()
     try:
         seconds = _rtc_tuple_to_seconds(rtc.get_datetime())
+        if seconds != rtc_seen_seconds:
+            rtc_seen_seconds = seconds
+            rtc_seen_ticks_ms = now_ticks
+        elif time.ticks_diff(now_ticks, rtc_seen_ticks_ms) > RTC_STALL_MS:
+            raise OSError("RTC clock not running (stuck at %d)" % seconds)
     except Exception as err:
         rtc_fail_count += 1
         if rtc_fail_count >= RTC_ERROR_THRESHOLD and not rtc_error:
@@ -646,8 +658,10 @@ def read_utc_seconds():
             return None
         return rtc_last_good_seconds + time.ticks_diff(now_ticks, rtc_last_good_ticks_ms) // 1000
 
-    rtc_last_good_seconds = seconds
-    rtc_last_good_ticks_ms = now_ticks
+    # Neo tại lúc giây này xuất hiện lần đầu (không phải lần đọc mới nhất):
+    # nếu chip đứng giây, giờ dự phòng vẫn chạy đúng từ thời điểm đó.
+    rtc_last_good_seconds = rtc_seen_seconds
+    rtc_last_good_ticks_ms = rtc_seen_ticks_ms
     rtc_fail_count = 0
     if rtc_error:
         rtc_error = False
@@ -679,6 +693,7 @@ def set_board_time(timestamp_ms, offset_minutes=None):
     global last_rendered_second
     global rtc_last_good_seconds
     global rtc_last_good_ticks_ms
+    global rtc_seen_seconds
 
     # Kiểm tra hết trước khi ghi bất cứ thứ gì
     if timestamp_ms is None:
@@ -709,6 +724,7 @@ def set_board_time(timestamp_ms, offset_minutes=None):
     # Kể cả khi RTC hỏng: dùng giờ điện thoại + ticks_ms cho tới lần reboot sau
     rtc_last_good_seconds = board_seconds
     rtc_last_good_ticks_ms = time.ticks_ms()
+    rtc_seen_seconds = None  # giờ mới: tính lại thời gian đứng giây từ đầu
     clock_is_set = True
     last_rendered_second = -1
     request_render()

@@ -129,6 +129,30 @@ App chỉ gửi những file khác với file trên board (so sánh CRC32).
   và vòng alarm safe mode dùng cố định chân trong `main.py` (OLED I2C1 GP2/GP3, buzzer GP15, LED slot, DS1302).
 - Chưa có pairing/ký firmware: ai kết nối BLE được cũng gửi được lệnh/OTA (cần quyết định sản phẩm).
 
+## OLED báo "RTC ERROR"
+
+Firmware chỉ đọc DS1302 sau khi điện thoại đã đặt giờ (lần kết nối/gửi dữ liệu
+đầu tiên), nên lỗi thường hiện ngay sau lần gửi đầu. Hai nguyên nhân:
+
+- **Đọc DS1302 hỏng** (~3 s liên tục): chip không trả lời, dây/hàn CE GP10,
+  I/O GP11, SCLK GP12, mất 3.3V/GND. Log USB in byte thô, vd
+  `DS1302 read invalid: 00 00 ... / 00 00 ...`.
+- **Giây đứng yên quá 5 s**: chip trả giờ hợp lệ nhưng không chạy, thường do
+  thạch anh 32.768 kHz không dao động (hàn X1/X2, sai loại: DS1302 cần thạch anh
+  tải 6 pF). Log: `RTC clock not running`.
+
+Khi báo lỗi, board vẫn chạy giờ theo bộ đếm của Pico (giờ điện thoại gửi + thời
+gian trôi) nên alarm vẫn kêu, nhưng mất điện là mất giờ. Chẩn đoán chi tiết:
+
+```sh
+python -m mpremote connect auto run scripts/ds1302_diag.py
+python -m mpremote connect auto reset
+```
+
+Script đọc thô thanh ghi, thử ghi/đọc RAM của DS1302, kiểm tra giây có chạy,
+và nếu giao tiếp hỏng thì thử mọi cách gán CE/I/O/SCLK trên GP10–GP12 để phát
+hiện dây trên PCB bị đảo so với bản vẽ. Cuối cùng in KẾT LUẬN.
+
 ## Kiểm thử trên PC
 
 ```sh

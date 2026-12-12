@@ -449,8 +449,11 @@ class FakeRTC:
         self.fail = False
         self.lost = False
         self.writes = 0
+        self.frozen = None  # giây đứng yên (thạch anh không chạy)
 
     def now(self):
+        if self.frozen is not None:
+            return self.frozen
         return self.base + (CLOCK.now_ms - self.set_at) // 1000
 
     def get_datetime(self):
@@ -945,6 +948,29 @@ def rtc_failure_falls_back_to_ticks_then_shows_error():
     app.render_screen(force=True)
     assert any("RTC ERROR" in line for line in app.oled.shown[-1]), app.oled.shown[-1]
     rtc.fail = False
+    run_loop(app, 1)
+    assert app.rtc_error is False
+
+
+@test
+def rtc_stuck_seconds_is_an_error_and_ticks_keep_time():
+    fs = FakeFS()
+    rtc = FakeRTC(local_to_utc(2026, 11, 30, 7, 59, 50))
+    ota, app = start_app(fs, rtc)
+    write(app, frame(plan_message(["08:00"], DRUGS, duration=15)))
+    acks(app)
+    run_loop(app, 1)
+    start = app.read_utc_seconds()
+    rtc.frozen = rtc.now()  # thạch anh ngừng: chip trả mãi 1 giờ hợp lệ
+    run_loop(app, 4)
+    assert app.rtc_error is False  # đứng chưa quá RTC_STALL_MS
+    run_loop(app, 6)
+    # quá 5 s + 30 lần đọc: báo lỗi, giờ vẫn chạy theo ticks_ms nên 08:00 vẫn kêu
+    assert app.rtc_error is True
+    assert app.read_utc_seconds() - start >= 9
+    assert app.alarm_is_active
+    rtc.frozen = None
+    rtc.base, rtc.set_at = rtc.now(), CLOCK.now_ms
     run_loop(app, 1)
     assert app.rtc_error is False
 

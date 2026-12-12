@@ -34,6 +34,10 @@ READ_RETRIES = 3
 _DAYS_IN_MONTH = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
 
+def _hex(data):
+    return " ".join("%02X" % b for b in data)
+
+
 def _bcd_ok(value):
     return (value & 0x0F) <= 9 and (value >> 4) <= 9
 
@@ -145,6 +149,7 @@ class DS1302:
         lúc chip sang giây mới -> thử lại. Hết lượt thử -> OSError, app tự
         dùng giờ tốt gần nhất + ticks_ms."""
 
+        first = second = b""
         for _ in range(retries):
             first = self._read_burst()
             second = self._read_burst()
@@ -152,7 +157,10 @@ class DS1302:
                 dt = decode_datetime(first)
                 if dt is not None:
                     return dt
-        raise OSError("DS1302 read invalid")
+        # Kèm byte thô để log chỉ ra lỗi gì: toàn 00 = chip không trả lời,
+        # toàn FF = I/O bị kéo lên, byte đầu >= 80 = dao động dừng (CH = 1)...
+        raise OSError("DS1302 read invalid: %s / %s" % (_hex(first), _hex(second)))
+
     def set_datetime(self, dt):
         """Ghi (year, month, day, hour, minute, second, weekday) và chạy dao động."""
 
