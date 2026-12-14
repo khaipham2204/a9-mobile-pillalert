@@ -58,8 +58,8 @@ OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu c
 # - OLED 1.3" SH1106: I2C1, SDA GP2, SCL GP3
 # - RTC DS1302 (3 dây): CE/RST GP10, I/O GP11, SCLK GP12
 # - Buzzer active 3V qua NPN S8050: GP15 (mức 1 = kêu)
-# - 6 LED slot thuốc: slot1 GP6, slot2 GP9, slot3 GP14, slot4 GP13,
-#   slot5 GP8, slot6 GP7
+# - 6 LED slot thuốc: slot1 GP6, slot2 GP7, slot3 GP8, slot4 GP9,
+#   slot5 GP13, slot6 GP14 (L1..L6 trên bản vẽ)
 # - Pin: GP26 đo điện áp pin, GP27 đo +5V của TP4056, GP28 = STDBY
 #   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
 # Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W.
@@ -81,15 +81,16 @@ RTC_STALL_MS = 5000
 LED_PIN = "LED"
 
 # Định nghĩa các chân LED theo từng slot cụ thể
+# Theo bản vẽ Pillbox_new 15/11/2026: L1..L6 nối GP6, GP7, GP8, GP9, GP13, GP14
 LED1_slot1 = 6
-LED2_slot6 = 7
-LED3_slot5 = 8
-LED4_slot2 = 9
-LED5_slot4 = 13
-LED6_slot3 = 14
+LED2_slot2 = 7
+LED3_slot3 = 8
+LED4_slot4 = 9
+LED5_slot5 = 13
+LED6_slot6 = 14
 
-# Sắp xếp lại danh sách theo đúng thứ tự từ slot 1 đến slot 6 để mapping chuẩn với drug_slots[0..5]
-PILL_SLOT_LED_PINS = (LED1_slot1, LED4_slot2, LED6_slot3, LED5_slot4, LED3_slot5, LED2_slot6)
+# Thứ tự slot 1 đến slot 6, khớp với drug_slots[0..5]
+PILL_SLOT_LED_PINS = (LED1_slot1, LED2_slot2, LED3_slot3, LED4_slot4, LED5_slot5, LED6_slot6)
 
 BUZZER_PIN = 15
 BUZZER_TOGGLE_INTERVAL_MS = 300

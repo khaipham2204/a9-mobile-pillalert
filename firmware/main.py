@@ -59,7 +59,7 @@ STATE_FILES = (
     "/pill_alert_state.json.bak",
 )
 SAFE_BUZZER_PIN = 15
-SAFE_SLOT_LED_PINS = (6, 9, 14, 13, 8, 7)  # slot 1..6
+SAFE_SLOT_LED_PINS = (6, 7, 8, 9, 13, 14)  # slot 1..6
 SAFE_RTC_PINS = (12, 11, 10)  # SCLK, I/O, CE
 SAFE_PERIODS = ("morning", "noon", "evening")
 
