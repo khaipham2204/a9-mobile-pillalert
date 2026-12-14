@@ -358,11 +358,40 @@ if CHARGE_FULL_PIN is not None:
         print("Charge-full pin unavailable:", err)
 
 
+# ADC của RP2040/RP2350 dùng chung 1 tụ lấy mẫu cho mọi kênh. Chân thả nổi
+# (GP27 chưa hàn R5/R6) không có gì nạp/xả tụ nên đọc ra điện áp của kênh đọc
+# trước đó - tức GP26 (~2.1-2.4 V khi pin đầy / cắm USB của Pico) -> từng bị
+# coi là "đang sạc" và vẽ vỏ pin rỗng. Đọc kênh 4 (cảm biến nhiệt, ~0.7 V)
+# ngay trước mỗi mẫu GP27 để xả tụ: chân thả nổi đọc ~0.7 V, cầu phân áp thật
+# (trở kháng ~6k) vẫn nạp tụ đúng giá trị.
+ADC_FLUSH_CHANNEL = 4
+USB_IN_MAX_SPREAD_V = 0.6  # 8 mẫu lệch nhau hơn mức này = nhiễu/thả nổi
+
+usb_in_flush_adc = None
+if usb_in_adc is not None:
+    try:
+        usb_in_flush_adc = ADC(ADC_FLUSH_CHANNEL)
+    except Exception as err:
+        print("ADC flush channel unavailable:", err)
+
+
 def read_usb_in_voltage(samples=8):
+    """Điện áp +5V của TP4056 (đã bù hệ số chia). Trả về (trung bình, độ lệch)."""
+
     total = 0
+    low = 65535
+    high = 0
     for _ in range(samples):
-        total += usb_in_adc.read_u16()
-    return total / samples * 3.3 * USB_IN_VOLTAGE_DIVIDER / 65535
+        if usb_in_flush_adc is not None:
+            usb_in_flush_adc.read_u16()
+        value = usb_in_adc.read_u16()
+        total += value
+        if value < low:
+            low = value
+        if value > high:
+            high = value
+    scale = 3.3 * USB_IN_VOLTAGE_DIVIDER / 65535
+    return total / samples * scale, (high - low) * scale
 
 
 def read_charge_state():
@@ -371,7 +400,8 @@ def read_charge_state():
     if usb_in_adc is None:
         return CHARGE_NONE
     try:
-        if read_usb_in_voltage() < USB_IN_MIN_V:
+        voltage, spread = read_usb_in_voltage()
+        if voltage < USB_IN_MIN_V or spread > USB_IN_MAX_SPREAD_V:
             return CHARGE_NONE
     except Exception as err:
         print("Failed to read USB-in:", err)

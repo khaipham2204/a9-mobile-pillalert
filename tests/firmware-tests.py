@@ -95,18 +95,31 @@ class FakeADC:
     raw = 30000  # ~3.02 V after divider -> plausible (chân đo pin GP26)
     noise = 0
     raws = {}  # giá trị riêng theo chân, vd {27: ...} cho IN+ của TP4056
+    TEMP_RAW = 14000  # kênh 4 = cảm biến nhiệt trong chip (~0.7 V)
+    # Chân thả nổi: ADC đọc ra điện áp còn trên tụ lấy mẫu = kết quả của lần
+    # đọc kênh trước đó (như phần cứng thật). Mặc định GP27 chưa hàn.
+    floating = {27}
+    last = 0
 
     def __init__(self, pin):
         self.i = 0
         self.pin = pin
 
-    def read_u16(self):
-        self.i += 1
+    def _value(self):
         if self.pin in FakeADC.raws:
             return FakeADC.raws[self.pin]
+        if self.pin == 4:
+            return FakeADC.TEMP_RAW
+        if self.pin in FakeADC.floating:
+            return FakeADC.last
         if self.pin != 26:
             return 0
         return FakeADC.raw + (FakeADC.noise if self.i % 2 else 0)
+
+    def read_u16(self):
+        self.i += 1
+        FakeADC.last = self._value()
+        return FakeADC.last
 
 
 class FakeWDT:
@@ -1034,6 +1047,32 @@ def battery_floating_pin_is_unknown_and_average_used():
     assert app.battery_percent is None  # bỏ qua khi buzzer kêu
     app.alarm_is_active = False
     FakeADC.raw = 30000
+
+
+@test
+def floating_usb_sense_never_reads_as_charging():
+    """GP27 chưa hàn (thả nổi) đọc lại điện áp GP26 trên tụ lấy mẫu. Pin đầy /
+    cắm USB của Pico (3.7v ~4.8 V) từng bị coi là "đang sạc" -> icon vỏ rỗng."""
+    fs = FakeFS()
+    rtc = FakeRTC(local_to_utc(2026, 11, 30, 7, 0))
+    FakeADC.raws, FakePin.levels = {}, {}
+    try:
+        for battery_v in (4.2, 4.8):
+            FakeADC.raw = int(battery_v / 2 / 3.3 * 65535)
+            ota, app = start_app(fs, rtc)
+            for _ in range(3):
+                app.read_battery_percent()  # tụ lấy mẫu giữ điện áp GP26
+                assert app.read_charge_state() == app.CHARGE_NONE, battery_v
+        # Pin 4.2 V, không cắm sạc: icon tô kín (không phải vỏ rỗng)
+        FakeADC.raw = int(4.21 / 2 / 3.3 * 65535)
+        ota, app = start_app(fs, rtc)
+        for _ in range(5):
+            CLOCK.now_ms += app.BATTERY_READ_INTERVAL_MS
+            app.update_battery_state()
+        assert app.charge_state == app.CHARGE_NONE
+        assert app.battery_percent == 100
+    finally:
+        FakeADC.raw = 30000
 
 
 def usb_in_raw(volts):
