@@ -58,8 +58,8 @@ OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu c
 # - OLED 1.3" SH1106: I2C1, SDA GP2, SCL GP3
 # - RTC DS1302 (3 dây): CE/RST GP10, I/O GP11, SCLK GP12
 # - Buzzer active 3V qua NPN S8050: GP15 (mức 1 = kêu)
-# - 6 LED slot thuốc: slot1 GP6, slot2 GP7, slot3 GP8, slot4 GP9,
-#   slot5 GP13, slot6 GP14 (L1..L6 trên bản vẽ)
+# - 6 LED slot thuốc (theo vị trí trên hộp): slot1 GP6, slot2 GP9, slot3 GP14,
+#   slot4 GP13, slot5 GP8, slot6 GP7 (khác thứ tự L1..L6 trên bản vẽ)
 # - Pin: GP26 đo điện áp pin, GP27 đo +5V của TP4056, GP28 = STDBY
 #   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
 # Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W.
@@ -81,15 +81,16 @@ RTC_STALL_MS = 5000
 LED_PIN = "LED"
 
 # Định nghĩa các chân LED theo từng slot cụ thể
-# LED trên hộp theo chân (xác nhận 14/12/2026, khớp L1..L6 trên bản vẽ):
-# LED 1 = GP6, 2 = GP7, 3 = GP8, 4 = GP9, 5 = GP13, 6 = GP14.
-# (Thứ tự cũ 6, 9, 14, 13, 8, 7 là của board trước, không dùng nữa.)
+# Vị trí LED trên hộp, đo trên board thật 15/12/2026 (cho từng chân nháy số
+# lần khác nhau): LED 1 = GP6, 2 = GP9, 3 = GP14, 4 = GP13, 5 = GP8, 6 = GP7.
+# KHÁC thứ tự L1..L6 trên bản vẽ. Dùng 6-7-8-9-13-14 thì app chọn slot 1-2-3
+# nhưng hộp sáng LED 1-6-5.
 SLOT1_LED_PIN = 6
-SLOT2_LED_PIN = 7
-SLOT3_LED_PIN = 8
-SLOT4_LED_PIN = 9
-SLOT5_LED_PIN = 13
-SLOT6_LED_PIN = 14
+SLOT2_LED_PIN = 9
+SLOT3_LED_PIN = 14
+SLOT4_LED_PIN = 13
+SLOT5_LED_PIN = 8
+SLOT6_LED_PIN = 7
 
 # Thứ tự slot 1 đến slot 6, khớp với drug_slots[0..5]
 PILL_SLOT_LED_PINS = (

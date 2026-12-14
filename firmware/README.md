@@ -15,7 +15,7 @@
 | OLED 1.3" SH1106 (I2C1) | SDA GP2, SCL GP3 |
 | RTC DS1302 | CE/RST GP10, I/O GP11, SCLK GP12 |
 | Buzzer active (qua NPN) | GP15 |
-| 6 LED slot thuốc (slot 1..6 = LED 1..6) | GP6, GP7, GP8, GP9, GP13, GP14 |
+| 6 LED slot thuốc (slot 1..6 = LED 1..6 trên hộp, đo 15/12/2026) | GP6, GP9, GP14, GP13, GP8, GP7 (khác thứ tự L1..L6 trên bản vẽ) |
 | Đo điện áp pin (ADC0, khối MEASURE: R1/R2 100k + C1 104) | GP26 (chân 31) |
 | Báo có điện sạc: +5V của TP4056 (ADC1, cầu R5 10k / R6 15k) | GP27 (chân 32) |
 | Báo sạc đầy: STDBY của TP4056 (qua R7 4.7k) | GP28 (chân 34) |
