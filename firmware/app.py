@@ -111,6 +111,10 @@ MAX_PENDING_ALARMS = 6
 BATTERY_ADC_PIN = 26
 BATTERY_VOLTAGE_DIVIDER = 2.0  # 2 điện trở bằng nhau -> chia đôi điện áp
 BATTERY_READ_INTERVAL_MS = 5000  # đo mỗi 5s, không cần đo liên tục
+# Pin dưới BATTERY_LOW_PERCENT (và không sạc) thì icon pin nhấp nháy:
+# hiện BATTERY_BLINK_MS rồi ẩn BATTERY_BLINK_MS.
+BATTERY_LOW_PERCENT = 20
+BATTERY_BLINK_MS = 500
 # Ngoài khoảng này = không có pin/cầu phân áp (chân ADC thả nổi) -> "không rõ"
 BATTERY_MIN_PLAUSIBLE_V = 2.5
 BATTERY_MAX_PLAUSIBLE_V = 4.5
@@ -321,7 +325,6 @@ def battery_voltage_to_percent(voltage):
 
 
 battery_voltage_samples = []
-battery_voltage = None  # điện áp pin trung bình lần đo gần nhất (V), để in log
 
 
 def read_battery_percent():
@@ -348,8 +351,6 @@ def read_battery_percent():
         del battery_voltage_samples[0]
 
     average = sum(battery_voltage_samples) / len(battery_voltage_samples)
-    global battery_voltage
-    battery_voltage = average
     return battery_voltage_to_percent(average)
 
 
@@ -463,6 +464,7 @@ pending_alarms = []         # alarm đến hạn khi alarm khác đang kêu -> k
 battery_percent = None  # None = chưa đo được / không rõ
 last_battery_read_ms = None
 charge_state = CHARGE_NONE
+battery_blink_on = True  # pha nhấp nháy của icon pin khi pin yếu
 last_charge_read_ms = None
 
 # Nhãn hiển thị cho dòng thông báo trên OLED (rút gọn để vừa 16 ký tự/dòng)
@@ -584,6 +586,32 @@ def draw_bitmap_centered(x, y, bitmap, color):
                 oled.pixel(x + col, y + row, color)
 
 
+def battery_is_low():
+    """Pin yếu = đang dùng pin (không sạc) và % đo được dưới ngưỡng."""
+
+    return (
+        charge_state == CHARGE_NONE
+        and battery_percent is not None
+        and battery_percent < BATTERY_LOW_PERCENT
+    )
+
+
+def update_battery_blink(now_ticks):
+    """Đổi pha nhấp nháy mỗi BATTERY_BLINK_MS khi pin yếu và vẽ lại màn hình.
+    Hết pin yếu thì đưa icon về trạng thái hiện."""
+
+    global battery_blink_on
+
+    if battery_is_low():
+        phase = (now_ticks // BATTERY_BLINK_MS) % 2 == 0
+    else:
+        phase = True
+
+    if phase != battery_blink_on:
+        battery_blink_on = phase
+        request_render()
+
+
 def draw_battery_row(y=BATTERY_ROW_Y):
     """Vẽ 1 icon pin theo charge_state / battery_percent (xem hình ở trên).
     Đang sạc hay sạc đầy thì vẽ kể cả khi chưa đo được % pin. Dùng pin mà
@@ -603,6 +631,9 @@ def draw_battery_row(y=BATTERY_ROW_Y):
 
     if battery_percent is None:
         return
+
+    if battery_is_low() and not battery_blink_on:
+        return  # pin yếu: pha tắt của nhấp nháy
 
     percent = max(0, min(100, battery_percent))
     filled_px = (percent * BATTERY_ICON_INNER_W + 50) // 100
@@ -1142,6 +1173,8 @@ def update_battery_state(force=False):
             charge_state = state
             request_render()
 
+    update_battery_blink(now_ticks)
+
     if (
         not force
         and last_battery_read_ms is not None
@@ -1156,11 +1189,6 @@ def update_battery_state(force=False):
     new_percent = read_battery_percent()
     if new_percent != battery_percent:
         battery_percent = new_percent
-        # In ra USB để đối chiếu với đồng hồ đo khi icon pin trông sai
-        if new_percent is None:
-            print("Battery: unknown (GP26 out of range or noisy)")
-        else:
-            print("Battery: %.2f V -> %d%%" % (battery_voltage, new_percent))
         request_render()
 
 

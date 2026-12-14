@@ -1173,6 +1173,66 @@ def battery_icon_charging_and_full():
         FakeADC.raw = 30000
 
 
+@test
+def battery_icon_blinks_when_low():
+    fs = FakeFS()
+    rtc = FakeRTC(local_to_utc(2026, 11, 30, 7, 0))
+    FakeADC.raw, FakeADC.noise = 35000, 0  # pin ~3.52 V -> dưới 20%
+    FakeADC.raws, FakePin.levels = {}, {}
+    try:
+        ota, app = start_app(fs, rtc)
+        assert app.battery_percent is not None
+        assert app.battery_percent < app.BATTERY_LOW_PERCENT
+        assert app.charge_state == app.CHARGE_NONE
+        oled = app.oled
+        x = app.OLED_WIDTH - app.BATTERY_ICON_W
+
+        def lit():
+            oled.fill(0)
+            app.draw_battery_row()
+            art = oled.ascii(x, app.BATTERY_ROW_Y, app.BATTERY_ICON_W, app.BATTERY_ICON_H)
+            return "".join(art).count("#")
+
+        def half_period():
+            CLOCK.now_ms += app.BATTERY_BLINK_MS
+            app.render_requested = False
+            app.update_battery_state()
+
+        # Pin yếu: mỗi nửa chu kỳ đổi pha, vẽ lại màn hình, icon lúc hiện lúc ẩn
+        half_period()  # lần đo % đầu chạy sau bước nhấp nháy
+        shown = []
+        for _ in range(6):
+            half_period()
+            assert app.render_requested
+            shown.append(lit() > 0)
+        assert shown in ([True, False] * 3, [False, True] * 3), shown
+
+        # Cắm sạc: không nhấp nháy, icon (viền + tia sét) luôn hiện
+        FakeADC.raws = {27: usb_in_raw(5.0)}
+        for _ in range(4):
+            half_period()
+        assert app.charge_state == app.CHARGE_CHARGING
+        for _ in range(4):
+            half_period()
+            assert lit() > 0
+
+        # Rút sạc, pin đủ (>= 20%): icon luôn hiện
+        FakeADC.raws = {}
+        for _ in range(4):
+            half_period()
+        assert app.charge_state == app.CHARGE_NONE
+        FakeADC.raw = 40000  # ~4.03 V
+        app.battery_voltage_samples.clear()
+        app.update_battery_state(force=True)
+        assert app.battery_percent >= app.BATTERY_LOW_PERCENT
+        for _ in range(4):
+            half_period()
+            assert app.battery_blink_on and lit() > 0
+    finally:
+        FakePin.levels, FakeADC.raws = {}, {}
+        FakeADC.raw = 30000
+
+
 # ---- misc ----
 
 @test
