@@ -81,16 +81,14 @@ RTC_STALL_MS = 5000
 LED_PIN = "LED"
 
 # Định nghĩa các chân LED theo từng slot cụ thể
-# Vị trí LED trên hộp (kiểm tra trên board 15/12/2026): với slot 1-6 =
-# GP6, 7, 8, 9, 13, 14 thì hộp sáng LED 1, 6, 5, 4, 3, 2 (ngược hướng), tức
-# LED 1 = GP6, 2 = GP14, 3 = GP13, 4 = GP9, 5 = GP8, 6 = GP7.
-# KHÁC thứ tự L1..L6 trên bản vẽ.
+# Slot 1..6 = LED 1..6 = GP6, GP7, GP8, GP9, GP13, GP14 (xác nhận 16/12/2026).
+# safe mode trong main.py dùng cùng thứ tự (SAFE_SLOT_LED_PINS).
 SLOT1_LED_PIN = 6
-SLOT2_LED_PIN = 14
-SLOT3_LED_PIN = 13
+SLOT2_LED_PIN = 7
+SLOT3_LED_PIN = 8
 SLOT4_LED_PIN = 9
-SLOT5_LED_PIN = 8
-SLOT6_LED_PIN = 7
+SLOT5_LED_PIN = 13
+SLOT6_LED_PIN = 14
 
 # Thứ tự slot 1 đến slot 6, khớp với drug_slots[0..5]
 PILL_SLOT_LED_PINS = (
