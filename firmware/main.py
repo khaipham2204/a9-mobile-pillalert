@@ -12,6 +12,13 @@
 import time
 import machine
 
+# LED onboard sáng ngay khi khởi động và giữ sáng (app.py và safe mode):
+# nhìn LED là biết board đang chạy.
+try:
+    machine.Pin("LED", machine.Pin.OUT, value=1)
+except Exception:
+    pass
+
 CRASH_FILE = "/crash_count.txt"
 MAX_CRASH_RESETS = 3
 CRASH_RESET_DELAY_MS = 2000

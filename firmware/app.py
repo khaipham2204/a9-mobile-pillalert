@@ -58,11 +58,11 @@ OLED_Y_OFFSET = 4  # Biến toàn cục quy định tọa độ y bắt đầu c
 # - OLED 1.3" SH1106: I2C1, SDA GP2, SCL GP3
 # - RTC DS1302 (3 dây): CE/RST GP10, I/O GP11, SCLK GP12
 # - Buzzer active 3V qua NPN S8050: GP15 (mức 1 = kêu)
-# - 6 LED slot thuốc (theo vị trí trên hộp): slot1 GP6, slot2 GP14, slot3 GP13,
-#   slot4 GP9, slot5 GP8, slot6 GP7 (khác thứ tự L1..L6 trên bản vẽ)
+# - 6 LED slot thuốc: slot 1..6 = GP6, GP7, GP8, GP9, GP13, GP14
 # - Pin: GP26 đo điện áp pin, GP27 đo +5V của TP4056, GP28 = STDBY
 #   (xem BATTERY_ADC_PIN / USB_IN_ADC_PIN / CHARGE_FULL_PIN)
-# Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W.
+# Mạch không có LED trạng thái riêng -> dùng LED onboard của Pico W: luôn
+# sáng khi firmware đang chạy (kể cả lúc báo thức), tắt = board không chạy.
 # (main.py có bản sao các chân buzzer/LED cho vòng alarm tối thiểu ở safe mode)
 OLED_I2C_ID = 1
 OLED_SDA_PIN = 2
@@ -170,7 +170,7 @@ MIN_VALID_UNIX_SECONDS = 1577836800
 MAX_VALID_UNIX_SECONDS = 4102444799
 
 # ---------- OUTPUT ----------
-led = Pin(LED_PIN, Pin.OUT, value=0)
+led = Pin(LED_PIN, Pin.OUT, value=1)  # luôn sáng: board đang chạy
 pill_slot_leds = [Pin(pin, Pin.OUT, value=0) for pin in PILL_SLOT_LED_PINS]
 # Buzzer active: tự tạo âm, chỉ cần bật/tắt chân (không dùng PWM)
 buzzer = Pin(BUZZER_PIN, Pin.OUT, value=0)
@@ -490,7 +490,7 @@ ble = None
 def set_outputs_off():
     global buzzer_level
 
-    led.value(0)
+    led.value(1)  # LED onboard luôn sáng, chỉ tắt LED slot/buzzer
     for slot_led in pill_slot_leds:
         slot_led.value(0)
     buzzer_off()
