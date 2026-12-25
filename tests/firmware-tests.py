@@ -154,8 +154,9 @@ class FakeBLE:
     def active(self, *a):
         return True
 
-    def config(self, **k):
-        pass
+    def config(self, *a, **k):
+        if a == ("mac",):
+            return (0, b"\x28\xcd\xc1\x0a\xf3\x26")
 
     def gatts_register_services(self, services):
         return ((1, 2),)
@@ -1078,6 +1079,20 @@ def floating_usb_sense_never_reads_as_charging():
 def usb_in_raw(volts):
     """Giá trị ADC GP27 khi IN+ của TP4056 = volts (qua cầu 10k/15k)."""
     return int(volts / (25 / 15) / 3.3 * 65535)
+
+
+@test
+def lcd_header_shows_name_with_mac_suffix():
+    fs = FakeFS()
+    ota, app = start_app(fs, FakeRTC(local_to_utc(2026, 11, 30, 7, 0)))
+    assert app.header_title == "PillAlert-F3:26"
+    drawn = []
+    app.oled.text = lambda s, x, y, c=1: drawn.append((s, x))
+    app.draw_header()
+    assert "".join(s for s, _ in drawn) == "PillAlert-F3:26"
+    # Ô 8px của mọi ký tự nằm trong màn hình và không đè lên icon pin
+    assert min(x for _, x in drawn) >= 0
+    assert max(x for _, x in drawn) + 8 < app.OLED_WIDTH - app.BATTERY_ICON_W
 
 
 @test

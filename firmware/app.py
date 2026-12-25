@@ -512,7 +512,7 @@ def update_pill_slot_leds(periods):
         slot_led.value(1 if qty >= 1 else 0)
 
 
-# Dòng đầu: chữ "PillAlert" bên trái, 1 icon pin bên phải.
+# Dòng đầu: tên hộp ("PillAlert-F3:26") bên trái, 1 icon pin bên phải.
 # - Dùng pin: ruột được tô theo pixel tỉ lệ với % pin.
 # - Đang sạc: chỉ vẽ vỏ pin + tia sét ở giữa, không tô ruột (lúc sạc điện áp
 #   pin bị đẩy lên nên % đo được không đúng).
@@ -528,7 +528,13 @@ def update_pill_slot_leds(periods):
 #   #                    #    #                    #    #                    #
 #   ######################    ######################    ######################
 #        đang dùng pin               đang sạc                  sạc đầy
-HEADER_TITLE = "PillAlert"
+# Tên hộp trên LCD; có BLE thì thêm 4 ký tự cuối MAC (xem set_header_mac)
+HEADER_NAME = "PillAlert"
+header_title = HEADER_NAME
+# Font 8x8 vẽ thường thì 15 ký tự = 120px, đè lên icon pin -> vẽ sít lại
+HEADER_CHAR_W = 7
+HEADER_NARROW_CHARS = "il:"  # nét chỉ nằm giữa ô 8px
+HEADER_NARROW_CHAR_W = 5
 OLED_WIDTH = 128
 BATTERY_ICON_BODY_W = 22    # px, thân pin (gồm viền)
 BATTERY_ICON_H = 9          # px; dòng nội dung kế tiếp cách 10px nên còn 1px trống
@@ -641,10 +647,27 @@ def draw_battery_row(y=BATTERY_ROW_Y):
     draw_battery_icon(x, y, filled_px)
 
 
-def draw_header():
-    """Dòng đầu: tên app bên trái, pin bên phải."""
+def set_header_mac(mac):
+    """Tên trên LCD = PillAlert-XX:YY, XX:YY là 2 byte cuối MAC Bluetooth
+    (trùng địa chỉ app hiện trong danh sách thiết bị)."""
 
-    oled.text(HEADER_TITLE, 0, BATTERY_ROW_Y)
+    global header_title
+
+    header_title = "{}-{:02X}:{:02X}".format(HEADER_NAME, mac[-2], mac[-1])
+    request_render()
+
+
+def draw_header():
+    """Dòng đầu: tên hộp bên trái, pin bên phải."""
+
+    x = 0
+    for char in header_title:
+        if char in HEADER_NARROW_CHARS:
+            oled.text(char, x - 1, BATTERY_ROW_Y)
+            x += HEADER_NARROW_CHAR_W
+        else:
+            oled.text(char, x, BATTERY_ROW_Y)
+            x += HEADER_CHAR_W
     draw_battery_row()
 
 
@@ -1646,6 +1669,13 @@ def setup():
             # Không có BLE vẫn chạy alarm theo lịch đã lưu
             log_error("ble init", err)
             ble = None
+
+    if ble is not None:
+        try:
+            set_header_mac(ble.mac())
+        except Exception as err:
+            # Không đọc được MAC -> LCD chỉ hiện "PillAlert"
+            log_error("ble mac", err, persist=False)
 
 
 def run():

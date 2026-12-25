@@ -198,6 +198,10 @@ class BLEServer:
         self._events = []
         return events
 
+    def mac(self):
+        """6 byte địa chỉ Bluetooth của board."""
+        return self.ble.config("mac")[1]
+
     def mtu(self, conn_handle):
         return self.mtus.get(conn_handle)
 
